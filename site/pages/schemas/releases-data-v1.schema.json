@@ -188,6 +188,23 @@
           "description": "Downloadable assets attached to the release.",
           "title": "Assets"
         },
+        "commitSha": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Resolved commit SHA of the release, when the provider exposes it.",
+          "examples": [
+            "6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"
+          ],
+          "title": "Commitsha"
+        },
         "componentSlug": {
           "description": "Owning component slug for the release.",
           "examples": [

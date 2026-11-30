@@ -86,6 +86,7 @@ Recommended provider-derived fields in page front matter:
 - `version.label`
 - optional `version.tag`
 - optional `version.ref`
+- optional `version.commitSha`, for release and candidate contexts only
 - optional `version.maturity`
 - optional `version.releaseLine`
 - optional `version.releaseLineAncestors`
@@ -193,6 +194,7 @@ Recommended fields:
 - `version`
 - optional `displayVersion`
 - optional `tag`
+- optional `commitSha`
 - optional `releaseLine`
 - optional `releaseLineAncestors`
 - optional `supportStatus`
@@ -224,6 +226,7 @@ Recommended fields:
 - `version`
 - optional `displayVersion`
 - optional `candidateSequence`
+- optional `commitSha`
 - optional `releaseLine`
 - optional `maturity`
 - optional `voteStatus`

@@ -275,6 +275,11 @@ class VersionContext(SitePipelineBaseModel):
         description="Exact source-control ref associated with this version context, if present.",
         examples=["refs/heads/main"],
     )
+    commit_sha: NonEmptyString | None = Field(
+        default=None,
+        description="Resolved commit SHA of a released or candidate version context, when the provider exposes it.",
+        examples=["6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"],
+    )
     named_ref_key: NonEmptyString | None = Field(
         default=None,
         description="Catalog-authored named-ref key when this context represents a named ref.",

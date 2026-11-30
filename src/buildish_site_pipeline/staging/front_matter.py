@@ -56,6 +56,7 @@ from buildish_site_pipeline.models.emitted.staged_front_matter import (
     VersionContext,
 )
 from buildish_site_pipeline.planning.component_names import component_display_name
+from buildish_site_pipeline.models.enums import RecordKind
 from buildish_site_pipeline.planning.types import (
     ResolvedArtifactConfig,
     ResolvedComponentConfig,
@@ -229,6 +230,13 @@ def build_version_context(
         tag=context.tag
         or (provider_record.tag if provider_record is not None else None),
         ref=context.ref,
+        # Only release and candidate commits identify the staged content.
+        commit_sha=(
+            context.commit_sha
+            or (provider_record.commit_sha if provider_record is not None else None)
+        )
+        if context.kind in (RecordKind.RELEASED, RecordKind.CANDIDATE)
+        else None,
         named_ref_key=context.named_ref_key
         if context.kind.value == "namedRef"
         else None,

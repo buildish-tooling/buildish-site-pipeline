@@ -209,6 +209,27 @@ class ComponentPublicationTests(unittest.TestCase):
             for name, value in before.items():
                 self.assertEqual(json.loads((stage / f"data/{name}.json").read_text()), value)
 
+    def test_release_commit_sha_reaches_releases_data_and_release_pages_only(self):
+        sha = "b4542a195705c13c3806ca34fed8e821bedc20c8"
+        with _workspace(with_content_file=True) as root:
+            path, snapshot = configure_release(root)
+            snapshot["records"][0]["commitSha"] = sha
+            path.write_text(json.dumps(snapshot))
+            (root / "components/runtime/docs/intro.md").write_text("# Intro\n")
+
+            code, report, errors = run(root)
+            self.assertEqual(code, 0, (report, errors))
+            stage = root / "site/.stage"
+            [release] = json.loads((stage / "data/releases.json").read_text())["items"]
+            self.assertEqual(release["commitSha"], sha)
+            released = stage / "content/spark/releases/4.0.0/index.md"
+            version = frontmatter.load(released)["pipeline"]["page"]["version"]
+            self.assertEqual((version["tag"], version["commitSha"]), ("v4.0.0", sha))
+            development = stage / "content/spark/development/intro.md"
+            self.assertNotIn(
+                "commitSha", frontmatter.load(development)["pipeline"]["page"]["version"]
+            )
+
     def test_local_absence_omits_release_but_keeps_development_and_reports(self):
         with _workspace(with_content_file=True) as root:
             configure_release(root, present=False)

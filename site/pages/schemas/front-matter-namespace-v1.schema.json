@@ -1182,6 +1182,23 @@
           ],
           "title": "Candidatesequence"
         },
+        "commitSha": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Resolved commit SHA of a released or candidate version context, when the provider exposes it.",
+          "examples": [
+            "6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"
+          ],
+          "title": "Commitsha"
+        },
         "docsPath": {
           "anyOf": [
             {

@@ -316,6 +316,11 @@ class ReleaseAggregateEntry(SitePipelineBaseModel):
         description="Exact tag associated with the release, if known.",
         examples=["v4.0.0"],
     )
+    commit_sha: NonEmptyString | None = Field(
+        default=None,
+        description="Resolved commit SHA of the release, when the provider exposes it.",
+        examples=["6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"],
+    )
     release_line: NonEmptyString | None = Field(
         default=None,
         description="Release-line key that groups this release with related versions.",
@@ -412,6 +417,7 @@ class CandidateAggregateEntry(SitePipelineBaseModel):
     version: VersionString = Field(description="Candidate version string represented by this aggregate entry.", examples=["4.1.0-rc1"])
     display_version: NonEmptyString | None = Field(default=None, description="Human-readable candidate label when it should differ from the raw version string.")
     candidate_sequence: int | None = Field(default=None, strict=True, ge=1, description="Numeric ordering hint for the candidate, usually the `rc` sequence number.", examples=[1])
+    commit_sha: NonEmptyString | None = Field(default=None, description="Resolved commit SHA of the candidate, when the provider exposes it.", examples=["6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"])
     release_line: NonEmptyString | None = Field(default=None, description="Release-line key that the candidate belongs to, if known.", examples=["4.1"])
     maturity: NonEmptyString | None = Field(default=None, description="Maturity label associated with the candidate.", examples=["preview"])
     vote_status: NonEmptyString | None = Field(default=None, description="Vote-status label for the candidate, if known.", examples=["passed"])

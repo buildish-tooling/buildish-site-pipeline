@@ -403,6 +403,7 @@ Version, release-candidate, or ref context attached to one staged page.
 | <a id="versioncontext-docsurl"></a>`docsUrl` | [UrlString](../pipeline-shared-types-reference/#urlstring) | no | Absolute URL for the version-context docs root when it has one. |
 | <a id="versioncontext-tag"></a>`tag` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Exact tag name associated with this version context, if present. |
 | <a id="versioncontext-ref"></a>`ref` | [RefString](../pipeline-shared-types-reference/#refstring) | no | Exact source-control ref associated with this version context, if present. |
+| <a id="versioncontext-commitsha"></a>`commitSha` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Resolved commit SHA of a released or candidate version context, when the provider exposes it. |
 | <a id="versioncontext-namedrefkey"></a>`namedRefKey` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Catalog-authored named-ref key when this context represents a named ref. |
 | <a id="versioncontext-publicationstate"></a>`publicationState` | [PublicationState](../pipeline-shared-types-reference/#publicationstate) | no | Publication-state label for this version context, such as published or withdrawn. |
 | <a id="versioncontext-maturity"></a>`maturity` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Maturity label such as preview, beta, or stable. |
@@ -418,6 +419,7 @@ Version, release-candidate, or ref context attached to one staged page.
 - `docsPath`: Example: `"/spark/4.0.0/docs/"`
 - `tag`: Example: `"v4.0.0"`
 - `ref`: Example: `"refs/heads/main"`
+- `commitSha`: Example: `"6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"`
 - `namedRefKey`: Example: `"preview"`
 - `maturity`: Example: `"stable"`
 - `candidateSequence`: Example: `1`

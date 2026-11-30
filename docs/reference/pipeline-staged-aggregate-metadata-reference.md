@@ -148,6 +148,7 @@ Entry in `data/candidates.json`.
 | <a id="candidateaggregateentry-version"></a>`version` | [VersionString](../pipeline-shared-types-reference/#versionstring) | yes | Candidate version string represented by this aggregate entry. |
 | <a id="candidateaggregateentry-displayversion"></a>`displayVersion` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Human-readable candidate label when it should differ from the raw version string. |
 | <a id="candidateaggregateentry-candidatesequence"></a>`candidateSequence` | int | no | Numeric ordering hint for the candidate, usually the `rc` sequence number. |
+| <a id="candidateaggregateentry-commitsha"></a>`commitSha` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Resolved commit SHA of the candidate, when the provider exposes it. |
 | <a id="candidateaggregateentry-releaseline"></a>`releaseLine` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Release-line key that the candidate belongs to, if known. |
 | <a id="candidateaggregateentry-maturity"></a>`maturity` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Maturity label associated with the candidate. |
 | <a id="candidateaggregateentry-votestatus"></a>`voteStatus` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Vote-status label for the candidate, if known. |
@@ -161,6 +162,7 @@ Entry in `data/candidates.json`.
 - `artifactKey`: Example: `"runtime"`
 - `version`: Example: `"4.1.0-rc1"`
 - `candidateSequence`: Example: `1`
+- `commitSha`: Example: `"6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"`
 - `releaseLine`: Example: `"4.1"`
 - `maturity`: Example: `"preview"`
 - `voteStatus`: Example: `"passed"`
@@ -482,6 +484,7 @@ Entry in `data/releases.json`.
 | <a id="releaseaggregateentry-version"></a>`version` | [VersionString](../pipeline-shared-types-reference/#versionstring) | yes | Exact released version represented by this aggregate entry. |
 | <a id="releaseaggregateentry-displayversion"></a>`displayVersion` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Human-readable version label when it should differ from the raw version string. |
 | <a id="releaseaggregateentry-tag"></a>`tag` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Exact tag associated with the release, if known. |
+| <a id="releaseaggregateentry-commitsha"></a>`commitSha` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Resolved commit SHA of the release, when the provider exposes it. |
 | <a id="releaseaggregateentry-releaseline"></a>`releaseLine` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Release-line key that groups this release with related versions. |
 | <a id="releaseaggregateentry-releaselineancestors"></a>`releaseLineAncestors` | list[[NonEmptyString](../pipeline-shared-types-reference/#nonemptystring)] | no | Ancestor release-line keys ordered from nearest to farthest. |
 | <a id="releaseaggregateentry-supportstatus"></a>`supportStatus` | [NonEmptyString](../pipeline-shared-types-reference/#nonemptystring) | no | Support-status key or label associated with the release. |
@@ -503,6 +506,7 @@ Entry in `data/releases.json`.
 - `artifactKey`: Example: `"runtime"`
 - `version`: Example: `"4.0.0"`
 - `tag`: Example: `"v4.0.0"`
+- `commitSha`: Example: `"6f0fd1f7b2c4a6d8e9f00123456789abcdef0123"`
 - `releaseLine`: Example: `"4.0"`
 - `releaseLineAncestors`: Example: `["4.x","stable"]`
 - `supportStatus`: Example: `"supported"`

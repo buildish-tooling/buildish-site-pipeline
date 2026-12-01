@@ -16,10 +16,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import tempfile
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator
 
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.models.base import SitePipelineBaseModel
@@ -159,6 +160,40 @@ class WorkerSpecWire(SitePipelineBaseModel):
     stage_meta: WorkerStageMetaWire = Field(default_factory=WorkerStageMetaWire, description="Existing stage roots already associated with the worker's unit.")
 
 
+# Fields with few distinct values that repeat on many pages.
+_SHARED_PAGE_FIELDS = (
+    "component_slug",
+    "artifact_key",
+    "section",
+    "page_kind",
+    "component_path",
+    "component_url",
+    "origin_key",
+    "version_context",
+    "version_kind",
+    "version_ref",
+    "version",
+    "locale",
+)
+_SHARED_VALUES = "sharedPageValues"
+# Fields that usually equal an earlier field of the same page.
+_EQUAL_SIBLING_FIELDS = {
+    "derived_title": "title",
+    "derived_description": "description",
+    "canonical_url": "public_url",
+}
+
+
+def page_sharing_context() -> dict[str, object]:
+    """Return a validation context under which loaded pages share equal values.
+
+    Without it, every page parsed from JSON holds its own copy of values such
+    as its version context. Shared values must not be mutated.
+    """
+
+    return {_SHARED_VALUES: {}}
+
+
 class StagedPageContributionWire(SitePipelineBaseModel):
     """Metadata emitted by one page-staging worker for later aggregation."""
 
@@ -190,6 +225,23 @@ class StagedPageContributionWire(SitePipelineBaseModel):
         description="Coordinator-derived repository provenance for the authored source file. Worker-supplied and retained values are overwritten during normalization.",
     )
     canonical_url: str | None = Field(default=None, description="Explicit canonical URL for the page when it should differ from `publicUrl`.")
+
+    @field_validator(*_SHARED_PAGE_FIELDS, mode="after")
+    @classmethod
+    def _share_repeated_values(cls, value: object, info: ValidationInfo) -> object:
+        shared = info.context.get(_SHARED_VALUES) if isinstance(info.context, dict) else None
+        if shared is None or value is None:
+            return value
+        # Order-sensitive, so a shared dict serializes exactly like the one it replaces.
+        identity = json.dumps(value) if isinstance(value, dict) else value
+        return shared.setdefault((info.field_name, type(value), identity), value)
+
+    @field_validator(*_EQUAL_SIBLING_FIELDS, mode="after")
+    @classmethod
+    def _share_equal_sibling_value(cls, value: str | None, info: ValidationInfo) -> str | None:
+        # These usually repeat an earlier field of the same page.
+        sibling = info.data.get(_EQUAL_SIBLING_FIELDS[info.field_name or ""])
+        return sibling if value is not None and sibling == value else value
 
 
 class UnitContributionManifestWire(SitePipelineBaseModel):
@@ -224,11 +276,11 @@ def write_unit_manifest(path: Path, manifest: UnitContributionManifestWire) -> N
         ) from exc
 
 
-def read_unit_manifest(path: Path) -> UnitContributionManifestWire:
+def read_unit_manifest(path: Path, *, context: dict[str, object] | None = None) -> UnitContributionManifestWire:
     """Load one worker contribution manifest from JSON."""
 
     return UnitContributionManifestWire.model_validate_json(
-        path.read_text(encoding="utf-8")
+        path.read_text(encoding="utf-8"), context=context
     )
 
 

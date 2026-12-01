@@ -114,6 +114,7 @@ from .worker_protocol import (
     StagedPageContributionWire,
     UnitContributionManifestWire,
     WorkerResultWire,
+    page_sharing_context,
     read_unit_manifest,
 )
 
@@ -1289,6 +1290,7 @@ def _load_unit_contribution_manifests(
 ) -> tuple[UnitContributionManifestWire, ...]:
     manifests: list[UnitContributionManifestWire] = []
     seen_unit_ids: set[str] = set()
+    sharing = page_sharing_context()
     source_index = build_page_source_index(
         build_plan, owned_units if owned_units is not None else build_owned_units(build_plan)
     )
@@ -1308,7 +1310,7 @@ def _load_unit_contribution_manifests(
         manifest_path = _validated_unit_manifest_path(layout=layout, result=result)
         if manifest_path is None:
             continue
-        manifest = read_unit_manifest(manifest_path)
+        manifest = read_unit_manifest(manifest_path, context=sharing)
         _validate_manifest_matches_worker_result(result=result, manifest=manifest)
         normalized_manifest = _normalize_unit_manifest(
             layout=layout,

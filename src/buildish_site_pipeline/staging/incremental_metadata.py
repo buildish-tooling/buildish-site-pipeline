@@ -40,7 +40,7 @@ from ..models.emitted.planning_stage_contract import (
 )
 from ..path_trust import path_resolves_through_symlink
 from .ownership import OwnedUnit
-from .worker_protocol import UnitContributionManifestWire
+from .worker_protocol import UnitContributionManifestWire, page_sharing_context
 
 COORDINATOR_OWNER_ID = "coordinator"
 
@@ -253,6 +253,7 @@ def load_retained_stage_incremental_state(
             _resolve_stage_file(
                 stage_root=stage_root, stage_relative_path=unit_contributions_path
             ).read_text(encoding="utf-8"),
+            context=page_sharing_context(),
         )
         output_ownership = OutputOwnershipMapV1.model_validate_json(
             _resolve_stage_file(

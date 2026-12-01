@@ -405,6 +405,23 @@ class StagingWorkerTests(unittest.TestCase):
 
         self.assertFalse(temp_root.exists())
 
+    def test_publish_stage_removes_build_work_root_when_publication_fails(self) -> None:
+        with _workspace(with_content_file=True) as workspace_root:
+            request = _build_request(workspace_root, pool_size=1)
+            stage_root = workspace_root / "visible-stage"
+            stage_root.mkdir()
+            (stage_root / "existing.txt").write_text("previous\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(StageIntegrityError, "absent or empty"):
+                publish_stage(
+                    build_plan=request.build_plan,
+                    diagnostics=request.diagnostics,
+                    provider_snapshot=request.provider_snapshot,
+                    stage_root=stage_root,
+                )
+
+            self.assertEqual(sorted(path.name for path in workspace_root.glob("*stage-build*")), [])
+
     def test_publish_stage_finalizes_and_cleans_up_on_success(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:
             request = _build_request(workspace_root, pool_size=1)

@@ -155,6 +155,7 @@ def publish_stage(
         if assembly_root is not None
         else Path(tempfile.mkdtemp(prefix=".stage-build.", dir=parent_path))
     )
+    outcome: BuildRunOutcome | None = None
     try:
         outcome = run_build(
             BuildRequest(
@@ -177,6 +178,10 @@ def publish_stage(
             raise RetainedStageError(
                 f"Retained failed stage assembly root for inspection: {temp_root}"
             ) from error
+        # run_build cleans up after its own failures; once it has returned,
+        # removing its work root is this function's job.
+        if outcome is not None:
+            cleanup_after_publication(outcome)
         shutil.rmtree(temp_root, ignore_errors=True)
         raise
 

@@ -65,6 +65,7 @@ _PIN_FIXTURES: tuple[tuple[str, str], ...] = (
 # Bump CACHE_MODEL_VERSION in build_cache.py and record the new hash under it.
 _PINNED_SCAN_OUTPUT = {
     1: "9d6facab2dcf16eed3071a011f5893fc86abcdb2f16ed9a2a546e3fa4d257b67",
+    2: "9d6facab2dcf16eed3071a011f5893fc86abcdb2f16ed9a2a546e3fa4d257b67",
 }
 
 _BAD_PAGES = {

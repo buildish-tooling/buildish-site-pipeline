@@ -119,6 +119,33 @@ class FinalizeStagedPageTests(unittest.TestCase):
             self._finalize(_SOURCE, cache=None, page=changed_page),
         )
 
+    def test_finalized_page_is_a_hit_and_keeps_the_entry_for_its_source(self) -> None:
+        cache = BuildCache(self.cache_root)
+        finalized = self._finalize(_SOURCE, cache=cache)
+        cache.save()
+
+        no_yaml = (
+            mock.patch.object(front_matter, "_load_authored_post", side_effect=AssertionError("parsed")),
+            mock.patch(_YAML_EXPORT, side_effect=AssertionError("serialized")),
+        )
+        retained = BuildCache(self.cache_root)
+        with no_yaml[0], no_yaml[1]:
+            self.assertEqual(self._finalize(finalized, cache=retained), finalized)
+        retained.save()
+        with no_yaml[0], no_yaml[1]:
+            self.assertEqual(self._finalize(_SOURCE, cache=BuildCache(self.cache_root)), finalized)
+
+    def test_finalized_page_with_changed_pipeline_metadata_is_recomputed(self) -> None:
+        cache = BuildCache(self.cache_root)
+        finalized = self._finalize(_SOURCE, cache=cache)
+        cache.save()
+        changed_page = _page(title="Other")
+
+        self.assertEqual(
+            self._finalize(finalized, cache=BuildCache(self.cache_root), page=changed_page),
+            self._finalize(_SOURCE, cache=None, page=changed_page),
+        )
+
     def test_malformed_cached_value_is_recomputed(self) -> None:
         expected = self._finalize(_SOURCE, cache=None)
         for value in ({"frontMatter": 1, "input": "x"}, {"frontMatter": "x"}, ["x"], "x"):

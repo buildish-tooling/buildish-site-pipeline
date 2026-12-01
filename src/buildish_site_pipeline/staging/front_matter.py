@@ -316,7 +316,9 @@ def finalize_staged_page(
 
     With a ``build_cache``, the generated front matter of a page whose staged
     front matter and pipeline metadata are unchanged is reused, keyed by
-    ``cache_key``, without parsing or serializing YAML.
+    ``cache_key``, without parsing or serializing YAML. So is a page that is
+    already finalized with that front matter, such as one retained by watch;
+    it keeps the entry for the authored page.
     """
 
     raw_text = staged_page_path.read_text(encoding="utf-8")
@@ -326,6 +328,7 @@ def finalize_staged_page(
     ).model_dump(mode="json", by_alias=True, exclude_none=True)
     cache = build_cache if build_cache is not None and build_cache.enabled else None
     input_hash: str | None = None
+    namespace_hash: str | None = None
     front_matter: str | None = None
     if cache is not None and cache_key is not None:
         try:
@@ -334,9 +337,20 @@ def finalize_staged_page(
             raise StageIntegrityError(
                 f"Could not parse authored page front matter in {staged_page_path}: {exc}"
             ) from exc
-        input_hash = _front_matter_input_hash(raw_text[: len(raw_text) - len(content)], namespace)
+        raw_front_matter = raw_text[: len(raw_text) - len(content)]
+        input_hash = _serialization_hash(raw_front_matter, namespace)
+        namespace_hash = _serialization_hash(namespace)
         match cache.get(cache_partition, FRONT_MATTER_LAYER, cache_key):
-            case {"input": str(cached_input), "frontMatter": str(cached), **rest} if not rest and cached_input == input_hash:
+            case {"input": str(cached_input), "namespace": str(cached_namespace), "frontMatter": str(cached), **rest} if (
+                not rest
+                and (
+                    cached_input == input_hash
+                    or (
+                        cached_namespace == namespace_hash
+                        and raw_front_matter.rstrip("\n") == _front_matter_block(cached)
+                    )
+                )
+            ):
                 front_matter = cached
             case _:
                 pass
@@ -347,7 +361,12 @@ def finalize_staged_page(
         metadata["pipeline"] = namespace
         front_matter = _YAML_HANDLER.export(metadata)
         if cache is not None and cache_key is not None:
-            cache.put(cache_partition, FRONT_MATTER_LAYER, cache_key, {"frontMatter": front_matter, "input": input_hash})
+            cache.put(
+                cache_partition,
+                FRONT_MATTER_LAYER,
+                cache_key,
+                {"frontMatter": front_matter, "input": input_hash, "namespace": namespace_hash},
+            )
     # The template separates front matter and body with one blank line. Dropping
     # the body's leading newlines keeps finalizing an already finalized page,
     # such as one retained by watch, from adding more.
@@ -362,11 +381,17 @@ def finalize_staged_page(
     )
 
 
-def _front_matter_input_hash(raw_front_matter: str, namespace: Mapping[str, object]) -> str:
+def _front_matter_block(front_matter: str) -> str:
+    """The delimited block ``finalize_staged_page`` writes before the body."""
+
+    return f"{_YAML_HANDLER.START_DELIMITER}\n{front_matter}\n{_YAML_HANDLER.END_DELIMITER}"
+
+
+def _serialization_hash(*inputs: object) -> str:
     # The serializer version is part of the input: another version may format
     # the same metadata differently.
     payload = json.dumps(
-        [yaml.__version__, raw_front_matter, namespace],
+        [yaml.__version__, *inputs],
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,

@@ -39,7 +39,7 @@ from buildish_site_pipeline.models.enums import ExecutionProfile
 
 # Bump whenever cached values could differ for the same key: a record format
 # change, or a change in what the cached computation produces.
-CACHE_MODEL_VERSION = 1
+CACHE_MODEL_VERSION = 2
 
 SITE_PARTITION = "_site"
 

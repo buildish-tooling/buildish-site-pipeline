@@ -98,7 +98,19 @@ def extract_link_references(
 ) -> tuple[ExtractedLinkReference, ...]:
     """Extract authored link occurrences with optional source locations."""
 
-    suffix = source_path.suffix.lower()
+    return extract_link_references_for_suffix(
+        suffix=source_path.suffix,
+        text=text,
+        source_line_offset=source_line_offset,
+    )
+
+
+def extract_link_references_for_suffix(
+    *, suffix: str, text: str, source_line_offset: int = 0
+) -> tuple[ExtractedLinkReference, ...]:
+    """Extract link occurrences using the syntax selected by a file suffix."""
+
+    suffix = suffix.lower()
     if suffix in MARKDOWN_PAGE_EXTENSIONS:
         return _with_occurrence_indexes(
             _markdown_links(text=text, source_line_offset=source_line_offset)

@@ -24,17 +24,10 @@ from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
-from buildish_site_pipeline.models.authored.page_metadata import (
-    PageTranslationMetadata,
-)
 from buildish_site_pipeline.models.enums import (
     DiagnosticSeverity,
     MaterializationInputKind,
     MaterializationStatus,
-)
-from buildish_site_pipeline.authored_page import (
-    AuthoredPageParseError,
-    parse_authored_page,
 )
 from buildish_site_pipeline.page_support import is_supported_page_path
 from buildish_site_pipeline.planning.types import (
@@ -51,6 +44,7 @@ from . import diagnostic_codes
 from .collector import DiagnosticCollector
 from .limits import content_index_limit
 from .link_references import extract_link_references
+from .page_scan_record import PageScanRecord, scan_page_text
 from .types import (
     ExtractedLinkReference,
     InventoryPage,
@@ -286,7 +280,6 @@ def _scan_page_file(
     *, entry: Path, context: _PageRootContext, collector: DiagnosticCollector
 ) -> InventoryPage:
     relative_path = entry.relative_to(context.root).as_posix()
-    translation_key: str | None = None
     try:
         text = entry.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -306,82 +299,68 @@ def _scan_page_file(
             extracted_links=(),
         )
 
-    front_matter, body_text, source_line_offset = _extract_front_matter(
-        text=text,
+    record = scan_page_text(text, suffix=entry.suffix)
+    _add_record_diagnostics(
+        record=record,
         relative_path=relative_path,
         context=context,
         collector=collector,
-    )
-    if front_matter is not None:
-        if "pipeline" in front_matter:
-            collector.add(
-                severity=DiagnosticSeverity.ERROR,
-                code=diagnostic_codes.PAGE_RESERVED_NAMESPACE,
-                message=f"Page front matter for {relative_path} in {context.input_id} uses the reserved pipeline namespace",
-                component_slug=context.component_slug,
-                artifact_key=context.artifact_key,
-                details={"inputId": context.input_id, "path": relative_path, "field": "pipeline"},
-            )
-        if "translationKey" in front_matter:
-            try:
-                translation = PageTranslationMetadata.model_validate(
-                    {"translationKey": front_matter["translationKey"]},
-                    by_alias=True,
-                    by_name=False,
-                )
-            except Exception as exc:  # pragma: no cover
-                collector.add(
-                    severity=DiagnosticSeverity.ERROR,
-                    code=diagnostic_codes.PAGE_FRONT_MATTER_INVALID,
-                    message=f"Page front matter for {relative_path} in {context.input_id} is invalid",
-                    component_slug=context.component_slug,
-                    artifact_key=context.artifact_key,
-                    details={"inputId": context.input_id, "path": relative_path, "reason": str(exc)},
-                )
-            else:
-                translation_key = translation.translation_key
-    extracted_links = (
-        extract_link_references(
-            source_path=entry,
-            text=body_text,
-            source_line_offset=source_line_offset,
-        )
-        if body_text is not None
-        else ()
     )
     return _page_record(
         context=context,
         entry=entry,
         relative_path=relative_path,
-        translation_key=translation_key,
-        extracted_links=extracted_links,
+        translation_key=record.translation_key,
+        extracted_links=record.extracted_links,
     )
 
 
-def _extract_front_matter(
-    *, text: str, relative_path: str, context: _PageRootContext, collector: DiagnosticCollector
-) -> tuple[dict[str, object] | None, str | None, int]:
-    try:
-        parsed = parse_authored_page(text)
-    except AuthoredPageParseError as exc:
-        malformed = exc.content is not None
+def _add_record_diagnostics(
+    *,
+    record: PageScanRecord,
+    relative_path: str,
+    context: _PageRootContext,
+    collector: DiagnosticCollector,
+) -> None:
+    if record.front_matter_problem is not None:
         collector.add(
             severity=DiagnosticSeverity.ERROR,
             code=diagnostic_codes.PAGE_FRONT_MATTER_INVALID,
             message=(
                 f"Page front matter for {relative_path} in {context.input_id} "
-                f"is {'malformed' if malformed else 'not terminated'}"
+                f"is {record.front_matter_problem.value}"
             ),
             component_slug=context.component_slug,
             artifact_key=context.artifact_key,
             details={
                 "inputId": context.input_id,
                 "path": relative_path,
-                **({"reason": str(exc)} if malformed else {}),
+                **(
+                    {"reason": record.front_matter_problem_reason}
+                    if record.front_matter_problem_reason is not None
+                    else {}
+                ),
             },
         )
-        return None, exc.content, exc.source_line_offset
-    return parsed.metadata, parsed.content, parsed.source_line_offset
+        return
+    if record.uses_reserved_namespace:
+        collector.add(
+            severity=DiagnosticSeverity.ERROR,
+            code=diagnostic_codes.PAGE_RESERVED_NAMESPACE,
+            message=f"Page front matter for {relative_path} in {context.input_id} uses the reserved pipeline namespace",
+            component_slug=context.component_slug,
+            artifact_key=context.artifact_key,
+            details={"inputId": context.input_id, "path": relative_path, "field": "pipeline"},
+        )
+    if record.translation_key_problem_reason is not None:
+        collector.add(
+            severity=DiagnosticSeverity.ERROR,
+            code=diagnostic_codes.PAGE_FRONT_MATTER_INVALID,
+            message=f"Page front matter for {relative_path} in {context.input_id} is invalid",
+            component_slug=context.component_slug,
+            artifact_key=context.artifact_key,
+            details={"inputId": context.input_id, "path": relative_path, "reason": record.translation_key_problem_reason},
+        )
 
 
 def _page_record(

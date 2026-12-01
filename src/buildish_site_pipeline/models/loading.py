@@ -84,8 +84,18 @@ class DocumentValidationFailure(LoadingError):
         self.validation_error = validation_error
 
 
-class _UniqueKeySafeLoader(yaml.SafeLoader):
-    """YAML safe loader that rejects duplicate mapping keys."""
+try:
+    from yaml import CSafeLoader as _SafeLoaderBase
+except ImportError:  # pragma: no cover - PyYAML built without libyaml
+    from yaml import SafeLoader as _SafeLoaderBase
+
+
+class _UniqueKeySafeLoader(_SafeLoaderBase):
+    """YAML safe loader that rejects duplicate mapping keys.
+
+    Uses libyaml's parser when PyYAML provides it; the pure-Python parser is
+    roughly ten times slower on front matter.
+    """
 
 
 def _construct_unique_mapping(
@@ -152,8 +162,9 @@ def load_yaml_mapping(
     """Decode and parse one YAML document with duplicate-key rejection."""
     document_text = _decode_document_text(document, source_name=source_name)
     try:
-        # This custom loader subclasses yaml.SafeLoader and only adds duplicate-key
-        # rejection; it does not enable arbitrary object construction.
+        # This custom loader subclasses yaml.CSafeLoader (or yaml.SafeLoader) and
+        # only adds duplicate-key rejection; it does not enable arbitrary object
+        # construction.
         raw_document = yaml.load(document_text, Loader=_UniqueKeySafeLoader)  # noqa: S506
     except DuplicateKeyError as exc:
         if exc.source_name is None:

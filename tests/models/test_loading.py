@@ -19,6 +19,8 @@ from __future__ import annotations
 import unittest
 from typing import Literal
 
+import yaml
+
 from buildish_site_pipeline.models.base import SitePipelineBaseModel
 from buildish_site_pipeline.models.enums import DocumentFormat
 from buildish_site_pipeline.models.loading import (
@@ -29,6 +31,7 @@ from buildish_site_pipeline.models.loading import (
     DuplicateKeyError,
     MissingSchemaVersionError,
     UnsupportedSchemaVersionError,
+    _UniqueKeySafeLoader,
     load_json_mapping,
     load_versioned_document,
     load_yaml_mapping,
@@ -59,6 +62,34 @@ class LoadingTests(unittest.TestCase):
 
         with self.assertRaises(DuplicateKeyError):
             load_yaml_mapping("schemaVersion: 1\nname: one\nname: two\n", source_name="component.yaml")
+
+    def test_yaml_loader_uses_libyaml_when_available(self) -> None:
+        if not yaml.__with_libyaml__:
+            self.skipTest("PyYAML is built without libyaml")
+        self.assertTrue(issubclass(_UniqueKeySafeLoader, yaml.CSafeLoader))
+
+    def test_rejects_duplicate_nested_yaml_keys_with_line_number(self) -> None:
+        with self.assertRaises(DuplicateKeyError) as raised:
+            load_yaml_mapping("schemaVersion: 1\npayload:\n  name: one\n  name: two\n", source_name="component.yaml")
+
+        self.assertIn("Duplicate YAML key 'name' at line 4", str(raised.exception))
+        self.assertEqual(raised.exception.source_name, "component.yaml")
+
+    def test_yaml_loader_matches_pure_python_safe_loader(self) -> None:
+        document = (
+            "title: Docs\n"
+            "weight: 10\n"
+            "draft: no\n"
+            "date: 2026-12-01\n"
+            "ratio: 1.5\n"
+            "empty: ~\n"
+            "tags: [a, 'b', \"c\"]\n"
+            "base: &base {x: 1}\n"
+            "merged:\n  <<: *base\n  y: 2\n"
+            "text: |\n  line one\n  line two\n"
+        )
+
+        self.assertEqual(dict(load_yaml_mapping(document)), yaml.load(document, Loader=yaml.SafeLoader))  # noqa: S506
 
     def test_loads_json_mapping_and_rejects_duplicate_nested_keys(self) -> None:
         mapping = load_json_mapping('{"schemaVersion":1,"payload":{"name":"Docs"}}', source_name="report.json")

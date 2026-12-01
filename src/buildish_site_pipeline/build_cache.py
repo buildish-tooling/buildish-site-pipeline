@@ -21,8 +21,10 @@ or a CI run, so it is untrusted input: it is decoded as plain JSON only, and
 publication builds do not use it.
 
 A partition is one component, or ``_site`` for site-level pages (component
-identifiers cannot start with ``_``). Each saved partition holds exactly the
-entries the run used, which keeps the cache from growing without bound.
+identifiers cannot start with ``_``). After a complete run, a saved partition
+keeps, for each layer the run used, exactly the entries the run used, which
+keeps the cache from growing without bound. Layers the run did not touch, such
+as staging layers during ``check``, are kept as they are.
 """
 
 from __future__ import annotations
@@ -74,7 +76,9 @@ class BuildCache:
         self._header_valid: bool | None = None
         self._loaded: dict[str, dict[_EntryKey, _JsonValue]] = {}
         self._used: dict[str, dict[_EntryKey, _JsonValue]] = {}
+        self._used_layers: set[str] = set()
         self._changed: set[str] = set()
+        self._partial = False
 
     @classmethod
     def disabled(cls) -> BuildCache:
@@ -91,6 +95,7 @@ class BuildCache:
 
         if self._root is None:
             return None
+        self._used_layers.add(layer)
         value = self._partition(partition).get((layer, key))
         if value is not None:
             self._used.setdefault(partition, {})[(layer, key)] = value
@@ -101,27 +106,47 @@ class BuildCache:
 
         if self._root is None:
             return
+        self._used_layers.add(layer)
         if self._partition(partition).get((layer, key)) != value:
             self._changed.add(partition)
         self._used.setdefault(partition, {})[(layer, key)] = value
 
-    def save(self, *, complete: bool) -> None:
+    def mark_partial(self) -> None:
+        """Record that this run did not cover the whole site."""
+
+        self._partial = True
+
+    def save(self, *, complete: bool = True) -> None:
         """Write the partitions this run used.
 
-        With ``complete``, the run covered the whole site, so partitions it did
-        not use belong to removed components and are deleted.
+        With ``complete`` and no ``mark_partial``, the run covered the whole
+        site: entries it did not use in the layers it used are dropped, and
+        partitions it did not use belong to removed components and are
+        deleted. Otherwise new entries are only added.
         """
 
         root = self._root
         if root is None:
             return
+        complete = complete and not self._partial
         directory = root / "components"
         try:
             directory.mkdir(parents=True, exist_ok=True)
             self._write_header(root)
-            for partition, entries in self._used.items():
-                if partition in self._changed or entries.keys() != self._loaded.get(partition, {}).keys():
+            for partition, used in self._used.items():
+                loaded = self._loaded.get(partition, {})
+                entries = {
+                    **{
+                        entry_key: value
+                        for entry_key, value in loaded.items()
+                        if not complete or entry_key[0] not in self._used_layers
+                    },
+                    **used,
+                }
+                if partition in self._changed or entries.keys() != loaded.keys():
                     _write_atomically(directory / f"{partition}{_PARTITION_SUFFIX}", _encode_partition(partition, entries))
+                    self._loaded[partition] = entries
+            self._changed.clear()
             if complete:
                 for path in directory.glob(f"*{_PARTITION_SUFFIX}"):
                     if path.name.removesuffix(_PARTITION_SUFFIX) not in self._used:

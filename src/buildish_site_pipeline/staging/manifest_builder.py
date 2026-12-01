@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.models.emitted.planning_stage_contract import (
     StageCommand,
     StageManifestV1,
@@ -44,6 +45,7 @@ def build_stage_manifest(
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = (),
     owned_units: tuple[OwnedUnit, ...] | None = None,
     claims: tuple[DestinationClaim, ...] | None = None,
+    build_cache: BuildCache | None = None,
 ) -> StageManifestV1:
     """Write all aggregate data files and emit the stage manifest last."""
 
@@ -57,4 +59,5 @@ def build_stage_manifest(
         retained_unit_manifests=retained_unit_manifests,
         owned_units=owned_units,
         claims=claims,
+        build_cache=build_cache,
     )

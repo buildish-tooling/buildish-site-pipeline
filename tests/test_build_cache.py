@@ -67,6 +67,45 @@ class BuildCacheTests(unittest.TestCase):
         self.assertEqual(reread.get("comp", "scan", "kept"), 2)
         self.assertEqual(reread.get("comp", "scan", "new"), 3)
 
+    def test_complete_save_keeps_layers_the_run_did_not_use(self) -> None:
+        self._saved({("comp", "scan", "old"): 1, ("comp", "frontMatter", "page"): 2})
+        cache = BuildCache(self.root)
+        cache.put("comp", "scan", "new", 3)
+        cache.save(complete=True)
+
+        reread = BuildCache(self.root)
+
+        self.assertIsNone(reread.get("comp", "scan", "old"))
+        self.assertEqual(reread.get("comp", "frontMatter", "page"), 2)
+
+    def test_incomplete_save_only_adds_entries(self) -> None:
+        self._saved({("comp", "scan", "old"): 1, ("removed", "scan", "k"): 2})
+        for name, save in (
+            ("not complete", lambda cache: cache.save(complete=False)),
+            ("marked partial", lambda cache: (cache.mark_partial(), cache.save())),
+        ):
+            with self.subTest(name):
+                cache = BuildCache(self.root)
+                cache.put("comp", "scan", name, 3)
+                save(cache)
+
+                reread = BuildCache(self.root)
+                self.assertEqual(reread.get("comp", "scan", "old"), 1)
+                self.assertEqual(reread.get("comp", "scan", name), 3)
+                self.assertTrue(self._partition_file("removed").exists())
+
+    def test_saving_twice_writes_entries_added_in_between(self) -> None:
+        cache = BuildCache(self.root)
+        cache.put("comp", "scan", "first", 1)
+        cache.save()
+        cache.put("comp", "frontMatter", "second", 2)
+        cache.save()
+
+        reread = BuildCache(self.root)
+
+        self.assertEqual(reread.get("comp", "scan", "first"), 1)
+        self.assertEqual(reread.get("comp", "frontMatter", "second"), 2)
+
     def test_unused_partitions_are_removed_only_after_a_complete_run(self) -> None:
         self._saved({("removed", "scan", "k"): 1, ("comp", "scan", "k"): 2})
 

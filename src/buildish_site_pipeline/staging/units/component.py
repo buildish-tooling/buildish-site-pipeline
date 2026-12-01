@@ -21,11 +21,6 @@ import frontmatter
 from buildish_site_pipeline.content_scope import context_exclusions
 from pathlib import Path
 
-from buildish_site_pipeline.models.emitted.staged_front_matter import (
-    PipelineComponentFrontMatter,
-    PipelineFrontMatterNamespace,
-)
-
 from ..destination_claims import validate_component_worker_claims
 from ..front_matter import (
     authored_link_title,
@@ -60,11 +55,6 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
     page_files_written = 0
     asset_files_written = 0
     page_contributions: list[StagedPageContributionWire] = []
-    component_namespace = (
-        PipelineComponentFrontMatter.model_validate(spec.component_front_matter)
-        if spec.component_front_matter is not None
-        else None
-    )
 
     if (
         spec.component_pages_source is not None
@@ -85,7 +75,6 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
             version_ref=None,
             version=None,
             localization=spec.localization,
-            component_namespace=component_namespace,
         )
         page_contributions.extend(contributions)
         files_written += written[0]
@@ -127,7 +116,6 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
                 version_ref=context.version_ref,
                 version=context.version,
                 localization=spec.localization,
-                component_namespace=component_namespace,
             )
             if context.action == "notice":
                 contributions = [item.model_copy(update={"source_path": None}) for item in contributions]
@@ -152,7 +140,6 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
                 version_ref=context.version_ref,
                 version=context.version,
                 localization=spec.localization,
-                component_namespace=component_namespace,
             )
             page_contributions.extend(item.model_copy(update={"source_path": None}) for item in contributions)
             files_written += written[0]
@@ -197,7 +184,6 @@ def _stage_pages_tree(
     version_ref: str | None,
     version: str | None,
     localization: LocalizationWire | None,
-    component_namespace: PipelineComponentFrontMatter | None,
     exclusions: tuple[str, ...] = (".git",),
     snapshot_paths: tuple[str, ...] = (),
 ) -> tuple[list[StagedPageContributionWire], tuple[int, int]]:
@@ -221,12 +207,8 @@ def _stage_pages_tree(
         staged_page = stage_authored_page(
             source_path=source_path,
             destination_path=destination_path,
-            namespace=PipelineFrontMatterNamespace(
-                component=component_namespace,
-                page=None,
-            )
-            if component_namespace is not None
-            else None,
+            namespace=None,
+            finalized_later=True,
         )
         contributions.append(
             StagedPageContributionWire(

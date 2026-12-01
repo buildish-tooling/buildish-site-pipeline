@@ -42,8 +42,8 @@ def run_evaluation(
 ) -> EvaluationResult:
     """Run the shared contextual validation pipeline.
 
-    A ``build_cache`` is saved after evaluation, so later runs reuse the
-    results of unchanged pages.
+    A ``build_cache`` supplies and collects per-page results; the caller saves
+    it once the run is done.
     """
 
     build_plan_result = planning.build_plan_result
@@ -52,8 +52,8 @@ def run_evaluation(
     if planning.watch_plan is not None:
         collector.extend(planning.watch_plan.diagnostics)
     artifacts = collect_evaluation_artifacts(planning=planning, collector=collector, build_cache=build_cache)
-    if build_cache is not None:
-        build_cache.save(complete=artifacts.page_inventory.complete)
+    if build_cache is not None and not artifacts.page_inventory.complete:
+        build_cache.mark_partial()
     if build_plan_result.candidate is None:
         collector.add(
             severity=DiagnosticSeverity.ERROR,

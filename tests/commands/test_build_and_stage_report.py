@@ -166,6 +166,7 @@ class BuildAndStageReportTests(unittest.TestCase):
             diagnostics=diagnostics,
             provider_snapshot=provider_snapshot,
             stage_root=invocation.layout.stage_root,
+            build_cache=mock.ANY,
         )
         render.assert_called_once_with("success-report")
         build_report.assert_called_once_with(

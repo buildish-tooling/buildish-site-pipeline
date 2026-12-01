@@ -26,6 +26,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.cli.errors import (
     RetainedStageError,
     StageIntegrityError,
@@ -99,6 +100,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             retained_unit_manifests=request.retained_unit_manifests,
             owned_units=units,
             claims=claims,
+            build_cache=request.build_cache,
         )
         return BuildRunOutcome(
             command=request.command,
@@ -144,6 +146,7 @@ def publish_stage(
     assembly_root: Path | None = None,
     allow_replace_existing: bool = False,
     command: StageCommand = StageCommand.BUILD,
+    build_cache: BuildCache | None = None,
 ) -> StagePublicationResult:
     """Build one stage tree privately and then publish it atomically."""
 
@@ -165,6 +168,7 @@ def publish_stage(
                 diagnostics=diagnostics,
                 provider_snapshot=provider_snapshot,
                 destination=StageDestination(stage_root=temp_root),
+                build_cache=build_cache,
             ),
         )
         publication = finalize_stage_publication(

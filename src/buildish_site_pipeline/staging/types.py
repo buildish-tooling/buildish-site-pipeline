@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.models import ProviderSnapshotDocumentV1
 from buildish_site_pipeline.models.emitted.execution import ContextDisposition
 from buildish_site_pipeline.models.enums import PlanningTarget
@@ -93,6 +94,7 @@ class BuildRequest:
     seed_stage_root: Path | None = None
     seed_stage_removals: tuple[str, ...] = ()
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = ()
+    build_cache: BuildCache | None = None
 
 
 @dataclass(frozen=True, slots=True)

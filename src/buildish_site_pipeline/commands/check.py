@@ -49,18 +49,20 @@ def run_check(invocation: CheckInvocation) -> CommandResult:
         work_root=invocation.layout.work_root,
         report_output=invocation.report_request.output_path,
     )
+    build_cache = open_build_cache(
+        work_root=invocation.layout.work_root,
+        profile=invocation.profile,
+        use_cache=invocation.use_cache,
+    )
     evaluation = run_evaluation(
         request=EvaluationRequest(
             mode=EvaluationMode.CHECK,
             fail_on_severity=invocation.fail_on_severity,
         ),
         planning=planning,
-        build_cache=open_build_cache(
-            work_root=invocation.layout.work_root,
-            profile=invocation.profile,
-            use_cache=invocation.use_cache,
-        ),
+        build_cache=build_cache,
     )
+    build_cache.save()
     report = build_check_report(evaluation)
     exit_code = (
         ApplicationExitCode.SUCCESS

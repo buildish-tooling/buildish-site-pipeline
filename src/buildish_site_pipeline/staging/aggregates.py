@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.models.emitted.release_designations import ReleaseDesignations
 from buildish_site_pipeline.models.emitted.aggregates import (
@@ -128,6 +129,7 @@ def finalize_pages_and_write_aggregates(
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = (),
     owned_units: tuple[OwnedUnit, ...] | None = None,
     claims: tuple[DestinationClaim, ...] | None = None,
+    build_cache: BuildCache | None = None,
 ) -> StageManifestV1:
     """Finalize worker outputs into public aggregates plus coordinator metadata.
 
@@ -164,6 +166,7 @@ def finalize_pages_and_write_aggregates(
         layout=layout,
         page_contributions=page_contributions,
         component_front_matter_by_slug=component_front_matter_by_slug,
+        build_cache=build_cache,
     )
     data_files = _write_aggregate_files(
         layout=layout,
@@ -195,6 +198,7 @@ def _finalize_staged_pages(
     layout: WorkRootLayout,
     page_contributions: tuple[StagedPageContributionWire, ...],
     component_front_matter_by_slug: Mapping[str, PipelineComponentFrontMatter],
+    build_cache: BuildCache | None,
 ) -> None:
     translation_links = _translations_by_page(page_contributions)
     for contribution in page_contributions:
@@ -208,6 +212,9 @@ def _finalize_staged_pages(
                 translations=translation_links.get(_page_identity(contribution)),
             ),
             component=component_front_matter_by_slug.get(contribution.component_slug),
+            build_cache=build_cache,
+            cache_partition=contribution.component_slug,
+            cache_key=contribution.stage_relative_path,
         )
 
 

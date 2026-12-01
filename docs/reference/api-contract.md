@@ -164,12 +164,14 @@ retained usable stage still contains the previous successful cycle's output.
 `check`, `build`, and `watch` with the `local` profile keep a build cache under
 `.site-pipeline-work/cache/` next to the catalog. It holds per-page scan results
 (front-matter problems, translation keys, and extracted links) keyed by page
-content, so unchanged pages are not parsed again. Results are identical with and
-without the cache.
+content, and the generated front matter of each staged page keyed by its stage
+path and inputs, so unchanged pages are not parsed or serialized again. Results
+and staged files are identical with and without the cache.
 
 - `--no-cache` disables reading and writing the cache for one run.
 - The `publication` profile never uses the cache.
-- The cache only contains entries the latest run used; deleting the directory is
+- After a run that covered the whole site, the cache only contains entries that
+  run used; `check` keeps staging entries as they are. Deleting the directory is
   always safe.
 - Its file format is internal and versioned; a cache written by a different
   format version is ignored and replaced.

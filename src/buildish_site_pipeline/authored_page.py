@@ -48,29 +48,8 @@ class AuthoredPageParseError(ValueError):
 def parse_authored_page(text: str) -> ParsedAuthoredPage:
     """Parse optional YAML front matter with either LF or CRLF line endings."""
 
-    lines = text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
-        return ParsedAuthoredPage(metadata={}, content=text, source_line_offset=0)
-
-    closing_line_index = next(
-        (
-            index
-            for index, line in enumerate(lines[1:], start=1)
-            if line.rstrip("\r\n") in {"---", "..."}
-        ),
-        None,
-    )
-    if closing_line_index is None:
-        raise AuthoredPageParseError(
-            "front matter is not terminated",
-            content=None,
-            source_line_offset=0,
-        )
-
-    raw_metadata = "".join(lines[1:closing_line_index])
-    content = "".join(lines[closing_line_index + 1 :])
-    source_line_offset = closing_line_index + 1
-    if raw_metadata.strip() == "":
+    raw_metadata, content, source_line_offset = _split_front_matter(text)
+    if raw_metadata is None or raw_metadata.strip() == "":
         return ParsedAuthoredPage(
             metadata={},
             content=content,
@@ -88,4 +67,38 @@ def parse_authored_page(text: str) -> ParsedAuthoredPage:
         metadata=metadata,
         content=content,
         source_line_offset=source_line_offset,
+    )
+
+
+def authored_page_content(text: str) -> str:
+    """Return the body ``parse_authored_page`` would return, without parsing YAML."""
+
+    return _split_front_matter(text)[1]
+
+
+def _split_front_matter(text: str) -> tuple[str | None, str, int]:
+    """Split raw front matter (``None`` when absent), body, and body line offset."""
+
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip("\r\n") != "---":
+        return None, text, 0
+
+    closing_line_index = next(
+        (
+            index
+            for index, line in enumerate(lines[1:], start=1)
+            if line.rstrip("\r\n") in {"---", "..."}
+        ),
+        None,
+    )
+    if closing_line_index is None:
+        raise AuthoredPageParseError(
+            "front matter is not terminated",
+            content=None,
+            source_line_offset=0,
+        )
+    return (
+        "".join(lines[1:closing_line_index]),
+        "".join(lines[closing_line_index + 1 :]),
+        closing_line_index + 1,
     )

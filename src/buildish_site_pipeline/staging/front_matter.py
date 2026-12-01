@@ -18,14 +18,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import hashlib
+import json
 from pathlib import Path
 import re
 import frontmatter
+from frontmatter.default_handlers import DEFAULT_POST_TEMPLATE, YAMLHandler
+import yaml
 
 from buildish_site_pipeline.authored_page import (
     AuthoredPageParseError,
+    authored_page_content,
     parse_authored_page,
 )
+from buildish_site_pipeline.build_cache import SITE_PARTITION, BuildCache
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.models.authored.artifacts import (
     ArtifactLifecycleConfig,
@@ -82,6 +88,11 @@ _ASCIIDOC_ATTRIBUTE_PATTERN = re.compile(r"^:[A-Za-z0-9_-]+:\s*")
 _ASCIIDOC_BLOCK_DELIMITER_PATTERN = re.compile(
     r"^(?:----|====|____|\+\+\+\+|\.\.\.\.|\*\*\*\*)\s*$"
 )
+
+
+FRONT_MATTER_LAYER = "frontMatter"
+
+_YAML_HANDLER = YAMLHandler()
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,17 +271,28 @@ def stage_authored_page(
     source_path: Path,
     destination_path: Path,
     namespace: PipelineFrontMatterNamespace | None,
+    finalized_later: bool = False,
 ) -> StagedAuthoredPage:
-    """Copy one page source into the private stage and merge pipeline metadata."""
+    """Copy one page source into the private stage and merge pipeline metadata.
 
-    post = _load_authored_post(source_path=source_path, allow_existing_pipeline=False)
+    A page ``finalized_later`` gets its front matter from
+    ``finalize_staged_page``, so it is staged as read, without a namespace.
+    """
+
+    raw_text, post = _read_authored_post(source_path=source_path, allow_existing_pipeline=False)
     authored_metadata = dict(post.metadata)
+    derived_metadata = _derive_page_metadata(source_path=source_path, content=post.content)
+    if finalized_later:
+        write_utf8_text_file(destination_path, raw_text)
+        return StagedAuthoredPage(
+            authored_metadata=authored_metadata,
+            derived_metadata=derived_metadata,
+        )
     stored_metadata = dict(authored_metadata)
     if namespace is not None:
         stored_metadata["pipeline"] = namespace.model_dump(
             mode="json", by_alias=True, exclude_none=True
         )
-    derived_metadata = _derive_page_metadata(source_path=source_path, content=post.content)
     destination_path.parent.mkdir(parents=True, exist_ok=True)
     rendered_post = _frontmatter_post_with_metadata(post.content, stored_metadata)
     write_utf8_text_file(destination_path, frontmatter.dumps(rendered_post))
@@ -285,21 +307,70 @@ def finalize_staged_page(
     staged_page_path: Path,
     page: PipelinePageFrontMatter,
     component: PipelineComponentFrontMatter | None,
+    build_cache: BuildCache | None = None,
+    cache_partition: str = SITE_PARTITION,
+    cache_key: str | None = None,
 ) -> None:
-    """Rewrite one already staged page with finalized page-local pipeline metadata."""
+    """Rewrite one already staged page with finalized page-local pipeline metadata.
 
-    post = _load_authored_post(
-        source_path=staged_page_path, allow_existing_pipeline=True
-    )
-    metadata = dict(post.metadata)
-    metadata["pipeline"] = PipelineFrontMatterNamespace(
+    With a ``build_cache``, the generated front matter of a page whose staged
+    front matter and pipeline metadata are unchanged is reused, keyed by
+    ``cache_key``, without parsing or serializing YAML.
+    """
+
+    raw_text = staged_page_path.read_text(encoding="utf-8")
+    namespace = PipelineFrontMatterNamespace(
         component=component,
         page=page,
     ).model_dump(mode="json", by_alias=True, exclude_none=True)
+    cache = build_cache if build_cache is not None and build_cache.enabled else None
+    input_hash: str | None = None
+    front_matter: str | None = None
+    if cache is not None and cache_key is not None:
+        try:
+            content = authored_page_content(raw_text)
+        except AuthoredPageParseError as exc:
+            raise StageIntegrityError(
+                f"Could not parse authored page front matter in {staged_page_path}: {exc}"
+            ) from exc
+        input_hash = _front_matter_input_hash(raw_text[: len(raw_text) - len(content)], namespace)
+        match cache.get(cache_partition, FRONT_MATTER_LAYER, cache_key):
+            case {"input": str(cached_input), "frontMatter": str(cached), **rest} if not rest and cached_input == input_hash:
+                front_matter = cached
+            case _:
+                pass
+    if front_matter is None:
+        post = _load_authored_post(source_path=staged_page_path, allow_existing_pipeline=True, raw_text=raw_text)
+        content = post.content
+        metadata = dict(post.metadata)
+        metadata["pipeline"] = namespace
+        front_matter = _YAML_HANDLER.export(metadata)
+        if cache is not None and cache_key is not None:
+            cache.put(cache_partition, FRONT_MATTER_LAYER, cache_key, {"frontMatter": front_matter, "input": input_hash})
+    # The template separates front matter and body with one blank line. Dropping
+    # the body's leading newlines keeps finalizing an already finalized page,
+    # such as one retained by watch, from adding more.
     write_utf8_text_file(
         staged_page_path,
-        frontmatter.dumps(_frontmatter_post_with_metadata(post.content, metadata)),
+        DEFAULT_POST_TEMPLATE.format(
+            start_delimiter=_YAML_HANDLER.START_DELIMITER,
+            metadata=front_matter,
+            end_delimiter=_YAML_HANDLER.END_DELIMITER,
+            content=content.lstrip("\n"),
+        ).strip(),
     )
+
+
+def _front_matter_input_hash(raw_front_matter: str, namespace: Mapping[str, object]) -> str:
+    # The serializer version is part of the input: another version may format
+    # the same metadata differently.
+    payload = json.dumps(
+        [yaml.__version__, raw_front_matter, namespace],
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def extract_page_translation_key(metadata: Mapping[str, object]) -> str | None:
@@ -664,10 +735,18 @@ def public_page_url(
     return _public_url_for_path(base_url, public_path)
 
 
-def _load_authored_post(
+def _read_authored_post(
     *, source_path: Path, allow_existing_pipeline: bool
-) -> frontmatter.Post:
+) -> tuple[str, frontmatter.Post]:
     raw_text = source_path.read_text(encoding="utf-8")
+    return raw_text, _load_authored_post(
+        source_path=source_path, allow_existing_pipeline=allow_existing_pipeline, raw_text=raw_text
+    )
+
+
+def _load_authored_post(
+    *, source_path: Path, allow_existing_pipeline: bool, raw_text: str
+) -> frontmatter.Post:
     try:
         parsed = parse_authored_page(raw_text)
     except AuthoredPageParseError as exc:

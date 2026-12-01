@@ -556,18 +556,20 @@ def _run_watch_cycle(
             work_root=invocation.layout.work_root,
             report_output=invocation.report_request.output_path,
         )
+        build_cache = open_build_cache(
+            work_root=invocation.layout.work_root,
+            profile=invocation.profile,
+            use_cache=invocation.use_cache,
+        )
         evaluation = run_evaluation(
             request=EvaluationRequest(
                 mode=EvaluationMode.WATCH,
                 fail_on_severity=invocation.fail_on_severity,
             ),
             planning=planning,
-            build_cache=open_build_cache(
-                work_root=invocation.layout.work_root,
-                profile=invocation.profile,
-                use_cache=invocation.use_cache,
-            ),
+            build_cache=build_cache,
         )
+        build_cache.save()
     except (InvocationError, SitePipelineCliError, PlanningInputFailure) as exc:
         return _failed_cycle_outcome(
             profile=invocation.profile,
@@ -645,8 +647,11 @@ def _run_watch_cycle(
                 seed_stage_root=build_selection.seed_stage_root,
                 seed_stage_removals=build_selection.seed_stage_removals,
                 retained_unit_manifests=build_selection.retained_unit_manifests,
+                build_cache=build_cache,
             ),
         )
+        # Incremental cycles stage only some units; keep the other units' entries.
+        build_cache.save(complete=build_selection.included_unit_ids is None)
     except StageIntegrityError as exc:
         return _failed_cycle_outcome(
             profile=invocation.profile,

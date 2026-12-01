@@ -52,16 +52,18 @@ def run_build(invocation: BuildInvocation) -> CommandResult:
         work_root=invocation.layout.work_root,
         report_output=invocation.report_request.output_path,
     )
+    build_cache = open_build_cache(
+        work_root=invocation.layout.work_root,
+        profile=invocation.profile,
+        use_cache=invocation.use_cache,
+    )
     evaluation = run_evaluation(
         request=EvaluationRequest(mode=EvaluationMode.BUILD),
         planning=planning,
-        build_cache=open_build_cache(
-            work_root=invocation.layout.work_root,
-            profile=invocation.profile,
-            use_cache=invocation.use_cache,
-        ),
+        build_cache=build_cache,
     )
     if not evaluation.stage_gate.allowed or evaluation.build_plan is None:
+        build_cache.save()
         report = build_stage_run_report(
             command=StageCommand.BUILD,
             evaluation=evaluation,
@@ -84,7 +86,9 @@ def run_build(invocation: BuildInvocation) -> CommandResult:
         diagnostics=evaluation.diagnostics,
         provider_snapshot=loaded_inputs.provider_snapshot,
         stage_root=invocation.layout.stage_root,
+        build_cache=build_cache,
     )
+    build_cache.save()
     report = build_stage_run_report(
         command=StageCommand.BUILD,
         evaluation=evaluation,

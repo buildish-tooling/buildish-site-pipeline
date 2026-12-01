@@ -372,9 +372,9 @@ def validate_destination_claims(claims: Iterable[DestinationClaim]) -> None:
             raise _conflict(stage_paths[key], claim, key)
         stage_paths[key] = claim
     for key, claim in stage_paths.items():
-        for parent in PurePosixPath(key).parents:
-            if str(parent) in stage_paths:
-                raise _conflict(stage_paths[str(parent)], claim, key)
+        for parent in _parent_strings(key):
+            if parent in stage_paths:
+                raise _conflict(stage_paths[parent], claim, key)
 
     # A page is a container in pretty URLs, but renders to an actual index file.
     # Compare rendered filenames to catch content/static file-vs-directory claims.
@@ -383,8 +383,8 @@ def validate_destination_claims(claims: Iterable[DestinationClaim]) -> None:
         outputs.setdefault(claim.output_path.casefold(), []).append(claim)
     for path, group in outputs.items():
         candidates = list(group)
-        for parent in PurePosixPath(path).parents:
-            candidates.extend(outputs.get(str(parent), ()))
+        for parent in _parent_strings(path):
+            candidates.extend(outputs.get(parent, ()))
         for claim in group:
             for other in candidates:
                 if other is claim or not _same_origin(other, claim):
@@ -408,7 +408,7 @@ def validate_destination_claims(claims: Iterable[DestinationClaim]) -> None:
     if notes_routes:
         for other in (*files, *routes):
             path = normalize_public_path(other.public_path, trailing_slash=False).casefold()
-            for candidate in (path, *map(str, PurePosixPath(path).parents)):
+            for candidate in (path, *_parent_strings(path)):
                 for notes in notes_routes.get(candidate, ()):
                     if notes is not other and _same_origin(notes, other):
                         raise _conflict(notes, other, path)
@@ -435,6 +435,25 @@ def validate_destination_claims(claims: Iterable[DestinationClaim]) -> None:
                 )
             ):
                 raise _conflict(mount, other, path)
+
+
+def _parent_strings(path: str) -> list[str]:
+    """``[str(parent) for parent in PurePosixPath(path).parents]``, without
+    ``Sequence`` iteration over path objects."""
+
+    pure = PurePosixPath(path)
+    if pure.anchor == "//":
+        return [str(parent) for parent in pure.parents]
+    current = str(pure)
+    parents: list[str] = []
+    while (cut := current.rfind("/")) > 0:
+        current = current[:cut]
+        parents.append(current)
+    if cut == 0 and current != "/":
+        parents.append("/")
+    elif cut < 0 and current != ".":
+        parents.append(".")
+    return parents
 
 
 def _within(path: str, root: str) -> bool:

@@ -40,8 +40,10 @@ class PageSourceInput:
     # Resolved once per finalization instead of once per page.
     resolved_source_root: Path = field(init=False)
     resolved_binding_dir: Path = field(init=False)
+    stage_root_posix: str = field(init=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "stage_root_posix", self.stage_root.as_posix())
         object.__setattr__(self, "resolved_source_root", self.source_root.resolve(strict=False))
         object.__setattr__(self, "resolved_binding_dir", self.binding.local_dir.resolve(strict=False))
 
@@ -125,11 +127,12 @@ def page_source_provenance(
             "Page references an unknown artifact in its owned unit"
         )
     destination = Path(contribution.stage_relative_path)
+    destination_posix = destination.as_posix()
     candidates = [
         item
         for item in sources.inputs
         if item.artifact_key == contribution.artifact_key
-        and destination.is_relative_to(item.stage_root)
+        and _is_relative_to_posix(destination_posix, item.stage_root_posix)
     ]
     if not candidates:
         raise StageIntegrityError(
@@ -230,6 +233,14 @@ def page_source_provenance(
         view_ref=ref,
         edit_ref=edit_ref,
     )
+
+
+def _is_relative_to_posix(path: str, root: str) -> bool:
+    """``Path(path).is_relative_to(Path(root))`` for normalized POSIX strings."""
+
+    if root == ".":
+        return not path.startswith("/")
+    return path == root or path.startswith(root if root.endswith("/") else root + "/")
 
 
 def _contained_suffix(source: Path, resolved_source: Path, normalized_root: Path) -> str | None:

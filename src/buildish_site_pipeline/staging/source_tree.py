@@ -19,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 import os
-from buildish_site_pipeline.content_scope import excluded_relative_path
 
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 
@@ -32,22 +31,37 @@ def iter_source_tree_files(
 ) -> Iterator[tuple[Path, Path]]:
     """Yield contained files, pruning context-owned and bookkeeping subtrees."""
     snapshot_files = {Path(item) for item in snapshot_paths}
+    excluded = {Path(item).as_posix() for item in exclusions}
+    if "." in excluded:
+        # Every entry is below the root, so the root's exclusion covers all.
+        return
     normalized_root = source_root.resolve(strict=False)
+    relative_dirs: dict[Path, Path] = {}
     for directory, dirnames, filenames in os.walk(source_root, followlinks=False):
         current = Path(directory)
+        relative_dir = relative_dirs.pop(current, Path())
         for name in sorted(dirnames + filenames):
             source_path = current / name
-            relative = source_path.relative_to(source_root)
-            if source_path.resolve(
-                strict=False
-            ) in snapshot_files or excluded_relative_path(relative, exclusions):
+            relative = relative_dir / name
+            # Excluded ancestors were pruned, so an exact match suffices.
+            if relative.as_posix() in excluded:
                 if name in dirnames:
                     dirnames.remove(name)
                 continue
-            if not source_path.resolve(strict=False).is_relative_to(normalized_root):
+            # The walk does not enter symlinked directories, so only a symlink
+            # itself can resolve elsewhere than below the resolved root.
+            is_link = source_path.is_symlink()
+            resolved = source_path.resolve(strict=False) if is_link else normalized_root / relative
+            if resolved in snapshot_files:
+                if name in dirnames:
+                    dirnames.remove(name)
+                continue
+            if is_link and not resolved.is_relative_to(normalized_root):
                 raise StageIntegrityError(
                     f"Source path escapes declared root after symlink resolution: {source_path}"
                 )
             if name in filenames:
                 yield source_path, relative
+            elif not is_link:
+                relative_dirs[source_path] = relative
         dirnames.sort()

@@ -79,5 +79,41 @@ class SourceTreeTests(unittest.TestCase):
                 tuple(iter_source_tree_files(source_root=source_root))
 
 
+    def test_directory_symlink_escape_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp_root = Path(tempdir)
+            source_root = temp_root / "source"
+            source_root.mkdir()
+            (source_root / "escape").symlink_to(temp_root, target_is_directory=True)
+
+            with self.assertRaises(StageIntegrityError):
+                tuple(iter_source_tree_files(source_root=source_root))
+
+    def test_exclusions_and_snapshots_prune_files_and_subtrees(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp_root = Path(tempdir)
+            source_root = temp_root / "source"
+            for relative in ("keep.md", "drop.md", "sub/keep.md", "sub/gone/x.md", "snap/x.md", "other/x.md"):
+                (source_root / relative).parent.mkdir(parents=True, exist_ok=True)
+                (source_root / relative).write_text("x\n", encoding="utf-8")
+            # The walk starts from a symlinked alias of the root.
+            alias_root = temp_root / "alias"
+            alias_root.symlink_to(source_root, target_is_directory=True)
+
+            def walk(exclusions: tuple[str, ...]) -> tuple[str, ...]:
+                return tuple(
+                    relative_path.as_posix()
+                    for _, relative_path in iter_source_tree_files(
+                        source_root=alias_root,
+                        exclusions=exclusions,
+                        snapshot_paths=(str(source_root.resolve() / "snap"),),
+                    )
+                )
+
+            self.assertEqual(walk(("drop.md", "./sub/gone/", "other")), ("keep.md", "sub/keep.md"))
+            self.assertEqual(walk((".",)), ())
+
+
+
 if __name__ == "__main__":
     unittest.main()

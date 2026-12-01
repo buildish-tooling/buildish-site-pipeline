@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 
 _CONTROL_CHARACTER_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
+# Matches exactly the characters for which ``str.isspace()`` is true.
+_WHITESPACE_PATTERN = re.compile(r"\s")
 _IDENTIFIER_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$")
 
 
@@ -27,7 +29,7 @@ def _validate_no_structural_whitespace_or_controls(
 ) -> str:
     if value != value.strip():
         raise ValueError(f"{type_name} must not have leading or trailing whitespace")
-    if any(character.isspace() for character in value):
+    if _WHITESPACE_PATTERN.search(value):
         raise ValueError(f"{type_name} must not contain whitespace")
     if _CONTROL_CHARACTER_PATTERN.search(value):
         raise ValueError(f"{type_name} must not contain control characters")

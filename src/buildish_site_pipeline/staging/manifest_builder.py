@@ -27,6 +27,7 @@ from buildish_site_pipeline.models.provider.provider_snapshot import (
 )
 
 from .aggregates import finalize_pages_and_write_aggregates
+from .destination_claims import DestinationClaim
 from .ownership import OwnedUnit
 from .types import EffectiveBuildPlan, WorkRootLayout
 from .worker_protocol import UnitContributionManifestWire, WorkerResultWire
@@ -42,6 +43,7 @@ def build_stage_manifest(
     worker_results: tuple[WorkerResultWire, ...],
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = (),
     owned_units: tuple[OwnedUnit, ...] | None = None,
+    claims: tuple[DestinationClaim, ...] | None = None,
 ) -> StageManifestV1:
     """Write all aggregate data files and emit the stage manifest last."""
 
@@ -54,4 +56,5 @@ def build_stage_manifest(
         worker_results=worker_results,
         retained_unit_manifests=retained_unit_manifests,
         owned_units=owned_units,
+        claims=claims,
     )

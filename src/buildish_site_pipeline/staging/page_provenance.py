@@ -14,7 +14,7 @@
 
 """Associate staged files with coordinator-owned inputs before emitting source links."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from ..cli.errors import StageIntegrityError
@@ -37,6 +37,13 @@ class PageSourceInput:
     source_root: Path
     stage_root: Path
     context: SelectedVersionContext | None = None
+    # Resolved once per finalization instead of once per page.
+    resolved_source_root: Path = field(init=False)
+    resolved_binding_dir: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "resolved_source_root", self.source_root.resolve(strict=False))
+        object.__setattr__(self, "resolved_binding_dir", self.binding.local_dir.resolve(strict=False))
 
     @property
     def artifact_key(self) -> str | None:
@@ -153,11 +160,12 @@ def page_source_provenance(
         if raw_source.is_absolute()
         else build_plan.workspace_root / raw_source
     )
+    resolved_source = source.resolve(strict=False)
     matched: list[tuple[PageSourceInput, str]] = []
     contained = False
     for item in candidates:
-        suffix = _contained_suffix(source, item.source_root)
-        binding_suffix = _contained_suffix(source, item.binding.local_dir)
+        suffix = _contained_suffix(source, resolved_source, item.resolved_source_root)
+        binding_suffix = _contained_suffix(source, resolved_source, item.resolved_binding_dir)
         if suffix is None or binding_suffix is None:
             continue
         contained = True
@@ -200,7 +208,7 @@ def page_source_provenance(
         )
     if context is not None and context.kind is not RecordKind.DEVELOPMENT:
         return None
-    path = _contained_suffix(source, item.binding.local_dir)
+    path = _contained_suffix(source, resolved_source, item.resolved_binding_dir)
     if path is None:
         return None
     ref = item.binding.default_branch
@@ -224,10 +232,9 @@ def page_source_provenance(
     )
 
 
-def _contained_suffix(source: Path, root: Path) -> str | None:
+def _contained_suffix(source: Path, resolved_source: Path, normalized_root: Path) -> str | None:
     """Check resolved containment while retaining the exact lexical filename."""
-    normalized_root = root.resolve(strict=False)
-    if not source.resolve(strict=False).is_relative_to(normalized_root):
+    if not resolved_source.is_relative_to(normalized_root):
         return None
     try:
         suffix = source.relative_to(normalized_root).as_posix()

@@ -102,7 +102,7 @@ from .incremental_metadata import (
     build_aggregate_dependency_map,
     build_output_ownership_map,
 )
-from .destination_claims import collect_destination_claims, validate_destination_claims, reconcile_candidate_files
+from .destination_claims import DestinationClaim, collect_destination_claims, validate_destination_claims, reconcile_candidate_files
 from .ownership import OwnedUnit, build_owned_units
 from .release_designations import build_release_designations
 from .page_provenance import UnitPageSources, build_page_source_index, page_source_provenance
@@ -127,8 +127,13 @@ def finalize_pages_and_write_aggregates(
     worker_results: tuple[WorkerResultWire, ...],
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = (),
     owned_units: tuple[OwnedUnit, ...] | None = None,
+    claims: tuple[DestinationClaim, ...] | None = None,
 ) -> StageManifestV1:
-    """Finalize worker outputs into public aggregates plus coordinator metadata."""
+    """Finalize worker outputs into public aggregates plus coordinator metadata.
+
+    ``claims`` are the validated destination claims this build was staged
+    against; without them, they are collected and validated here.
+    """
 
     current_units = owned_units if owned_units is not None else build_owned_units(build_plan)
     unit_contribution_manifests = _load_unit_contribution_manifests(
@@ -141,8 +146,9 @@ def finalize_pages_and_write_aggregates(
     page_contributions = tuple(
         page for manifest in unit_contribution_manifests for page in manifest.pages
     )
-    claims = collect_destination_claims(build_plan.site, build_plan.selected_versions, build_plan.snapshot_paths)
-    validate_destination_claims(claims)
+    if claims is None:
+        claims = collect_destination_claims(build_plan.site, build_plan.selected_versions, build_plan.snapshot_paths)
+        validate_destination_claims(claims)
     reconcile_candidate_files(layout.next_stage_root, claims, page_contributions)
     redirects = _build_redirect_entries(build_plan)
     release_designations = build_release_designations(

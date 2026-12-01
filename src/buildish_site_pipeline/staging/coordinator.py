@@ -98,6 +98,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             worker_results=worker_results,
             retained_unit_manifests=request.retained_unit_manifests,
             owned_units=units,
+            claims=claims,
         )
         return BuildRunOutcome(
             command=request.command,

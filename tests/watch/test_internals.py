@@ -956,27 +956,15 @@ class WatchInternalTests(unittest.TestCase):
         watch_io.emit_cycle_log.assert_called_once()
 
     def test_stage_path_is_claimed_handles_exact_and_nested_claims(self) -> None:
-        self.assertTrue(
-            _stage_path_is_claimed(
-                "content/spark/index.md",
-                {"content/spark"},
-                set(),
-            ),
-        )
-        self.assertTrue(
-            _stage_path_is_claimed(
-                "content",
-                set(),
-                {"content/spark/index.md"},
-            ),
-        )
-        self.assertFalse(
-            _stage_path_is_claimed(
-                "content/flink/index.md",
-                {"content/spark"},
-                set(),
-            ),
-        )
+        claimed = {"content/spark", "static/flink/logo.svg"}
+        ancestors = {"content", "static", "static/flink"}
+
+        for path in ("content/spark", "content/spark/a/index.md", "content", "static/flink", "static/flink/logo.svg/x"):
+            with self.subTest(path=path):
+                self.assertTrue(_stage_path_is_claimed(path, claimed, ancestors))
+        for path in ("content/flink/index.md", "content/spark-extra", "static/flink/other.svg", "data"):
+            with self.subTest(path=path):
+                self.assertFalse(_stage_path_is_claimed(path, claimed, ancestors))
 
     def test_run_watch_rejects_same_report_and_event_output_path(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:

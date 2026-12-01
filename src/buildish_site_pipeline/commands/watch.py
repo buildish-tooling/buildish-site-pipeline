@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 import shutil
 import threading
@@ -931,44 +932,40 @@ def _unclaimed_seed_paths(trusted_stage: TrustedStageState) -> set[str]:
         if trusted_stage.incremental_state is not None
         else ()
     )
-    claimed_directories = {
-        str(claim.stage_relative_path)
-        for claim in claims
-        if claim.path_kind == "directory"
+    claimed = {str(claim.stage_relative_path) for claim in claims}
+    # A path is claimed when it is a claim, lies under one, or contains one.
+    claim_ancestors = {
+        ancestor for claim in claimed for ancestor in _stage_path_ancestors(claim)
     }
-    claimed_files = {
-        str(claim.stage_relative_path) for claim in claims if claim.path_kind == "file"
-    }
+    stage_root = str(trusted_stage.stage_root)
     unknown_paths: set[str] = set()
-    for path in sorted(
-        trusted_stage.stage_root.rglob("*"),
-        key=lambda item: (
-            len(item.relative_to(trusted_stage.stage_root).parts),
-            str(item),
-        ),
-    ):
-        stage_relative_path = str(path.relative_to(trusted_stage.stage_root))
-        if _stage_path_is_claimed(
-            stage_relative_path, claimed_directories, claimed_files
-        ):
-            continue
-        unknown_paths.add(stage_relative_path)
+    for directory, directory_names, file_names in os.walk(stage_root):
+        relative_directory = os.path.relpath(directory, stage_root)
+        for name in (*directory_names, *file_names):
+            stage_relative_path = (
+                name if relative_directory == "." else f"{relative_directory}/{name}"
+            )
+            if not _stage_path_is_claimed(stage_relative_path, claimed, claim_ancestors):
+                unknown_paths.add(stage_relative_path)
     return unknown_paths
 
 
 def _stage_path_is_claimed(
-    stage_relative_path: str, claimed_directories: set[str], claimed_files: set[str]
+    stage_relative_path: str, claimed: set[str], claim_ancestors: set[str]
 ) -> bool:
-    if (
-        stage_relative_path in claimed_files
-        or stage_relative_path in claimed_directories
-    ):
-        return True
-    return any(
-        stage_relative_path.startswith(f"{claim}/")
-        or claim.startswith(f"{stage_relative_path}/")
-        for claim in (*claimed_directories, *claimed_files)
+    return (
+        stage_relative_path in claimed
+        or stage_relative_path in claim_ancestors
+        or any(ancestor in claimed for ancestor in _stage_path_ancestors(stage_relative_path))
     )
+
+
+def _stage_path_ancestors(stage_relative_path: str) -> Iterator[str]:
+    separator = stage_relative_path.rfind("/")
+    while separator > 0:
+        stage_relative_path = stage_relative_path[:separator]
+        yield stage_relative_path
+        separator = stage_relative_path.rfind("/")
 
 
 def _failed_cycle_outcome(

@@ -62,7 +62,7 @@ class StagingExecutionTests(unittest.TestCase):
                 del src, dst
                 raise OSError("replace blocked")
 
-            with mock.patch("buildish_site_pipeline.staging.file_writes.os.replace", side_effect=_fail_replace), self.assertRaises(StageIntegrityError) as raised:
+            with mock.patch("os.replace", side_effect=_fail_replace), self.assertRaises(StageIntegrityError) as raised:
                     _write_json_file(json_path, [_JsonStub('{"componentId":"runtime"}')])
 
             self.assertIn("Could not write stage text file", str(raised.exception))

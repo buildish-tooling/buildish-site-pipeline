@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import tempfile
 
@@ -24,7 +23,11 @@ from buildish_site_pipeline.cli.errors import StageIntegrityError
 
 
 def write_utf8_text_file(path: Path, text: str) -> bool:
-    """Write one UTF-8 text file atomically unless the existing bytes already match."""
+    """Write one UTF-8 text file atomically unless the existing bytes already match.
+
+    The file is not fsynced: stage files are regenerable, and stage publication
+    syncs the manifest and stage directories once after the atomic swap.
+    """
 
     path.parent.mkdir(parents=True, exist_ok=True)
     if _existing_text_matches(path=path, text=text):
@@ -40,8 +43,6 @@ def write_utf8_text_file(path: Path, text: str) -> bool:
             delete=False,
         ) as temp_file:
             temp_file.write(text)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
             temp_path = Path(temp_file.name)
         temp_path.replace(path)
     except OSError as exc:

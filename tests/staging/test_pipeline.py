@@ -791,6 +791,16 @@ class StagingPipelineTests(unittest.TestCase):
             self.assertTrue(changed)
             self.assertNotEqual(target_path.stat().st_mtime_ns, 1_234_567_890)
 
+    def test_write_utf8_text_file_does_not_fsync_each_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            target_path = Path(tempdir) / "data.json"
+
+            with mock.patch("os.fsync") as fsync:
+                write_utf8_text_file(target_path, '{"items": []}\n')
+
+            fsync.assert_not_called()
+            self.assertEqual(target_path.read_text(encoding="utf-8"), '{"items": []}\n')
+
     def test_write_utf8_text_file_rejects_symlink_destination(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             workspace_root = Path(tempdir)

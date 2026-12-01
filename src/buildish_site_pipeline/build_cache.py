@@ -1,0 +1,227 @@
+# Copyright 2026 The Buildish Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Persisted build cache: one zstd-compressed JSON Lines file per partition.
+
+The cache only saves work; correctness never depends on it. Anything that
+cannot be read, or was written for another cache-model-version, is treated as
+an empty partition, never as an error. A cache may come from another checkout
+or a CI run, so it is untrusted input: it is decoded as plain JSON only, and
+publication builds do not use it.
+
+A partition is one component, or ``_site`` for site-level pages (component
+identifiers cannot start with ``_``). Each saved partition holds exactly the
+entries the run used, which keeps the cache from growing without bound.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import tempfile
+from compression import zstd
+from pathlib import Path
+
+from buildish_site_pipeline.models.enums import ExecutionProfile
+
+# Bump whenever cached values could differ for the same key: a record format
+# change, or a change in what the cached computation produces.
+CACHE_MODEL_VERSION = 1
+
+SITE_PARTITION = "_site"
+
+_FORMAT = "buildish-site-pipeline-cache"
+_CODEC = "zstd"
+_HASH = "sha256"
+_COMPRESSION_LEVEL = 3
+_MAX_PARTITION_BYTES = 512 * 1024 * 1024
+_PARTITION_SUFFIX = ".jsonl.zst"
+
+_LOGGER = logging.getLogger(__name__)
+
+type _EntryKey = tuple[str, str]
+type _JsonValue = object
+
+
+def open_build_cache(*, work_root: Path, profile: ExecutionProfile, use_cache: bool) -> BuildCache:
+    """Return the cache a command run uses.
+
+    Publication runs never use it, so published output never depends on a
+    cache restored from elsewhere.
+    """
+
+    if not use_cache or profile is ExecutionProfile.PUBLICATION:
+        return BuildCache.disabled()
+    return BuildCache(work_root / "cache")
+
+
+class BuildCache:
+    """Cache entries keyed by partition, layer and key."""
+
+    def __init__(self, root: Path | None) -> None:
+        self._root = root
+        self._header_valid: bool | None = None
+        self._loaded: dict[str, dict[_EntryKey, _JsonValue]] = {}
+        self._used: dict[str, dict[_EntryKey, _JsonValue]] = {}
+        self._changed: set[str] = set()
+
+    @classmethod
+    def disabled(cls) -> BuildCache:
+        """Return a cache that never hits and never writes."""
+
+        return cls(None)
+
+    @property
+    def enabled(self) -> bool:
+        return self._root is not None
+
+    def get(self, partition: str, layer: str, key: str) -> _JsonValue | None:
+        """Return the cached value, or ``None`` on a miss."""
+
+        if self._root is None:
+            return None
+        value = self._partition(partition).get((layer, key))
+        if value is not None:
+            self._used.setdefault(partition, {})[(layer, key)] = value
+        return value
+
+    def put(self, partition: str, layer: str, key: str, value: _JsonValue) -> None:
+        """Record a value computed in this run."""
+
+        if self._root is None:
+            return
+        if self._partition(partition).get((layer, key)) != value:
+            self._changed.add(partition)
+        self._used.setdefault(partition, {})[(layer, key)] = value
+
+    def save(self, *, complete: bool) -> None:
+        """Write the partitions this run used.
+
+        With ``complete``, the run covered the whole site, so partitions it did
+        not use belong to removed components and are deleted.
+        """
+
+        root = self._root
+        if root is None:
+            return
+        directory = root / "components"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            self._write_header(root)
+            for partition, entries in self._used.items():
+                if partition in self._changed or entries.keys() != self._loaded.get(partition, {}).keys():
+                    _write_atomically(directory / f"{partition}{_PARTITION_SUFFIX}", _encode_partition(partition, entries))
+            if complete:
+                for path in directory.glob(f"*{_PARTITION_SUFFIX}"):
+                    if path.name.removesuffix(_PARTITION_SUFFIX) not in self._used:
+                        path.unlink(missing_ok=True)
+        except OSError as exc:
+            _LOGGER.warning("Could not save the build cache in %s: %s", root, exc)
+
+    def _partition(self, partition: str) -> dict[_EntryKey, _JsonValue]:
+        loaded = self._loaded.get(partition)
+        if loaded is None:
+            loaded = self._read_partition(partition)
+            self._loaded[partition] = loaded
+        return loaded
+
+    def _read_partition(self, partition: str) -> dict[_EntryKey, _JsonValue]:
+        root = self._root
+        if root is None or not self._header_matches(root):
+            return {}
+        path = root / "components" / f"{partition}{_PARTITION_SUFFIX}"
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            _LOGGER.debug("Ignoring unreadable build cache file %s: %s", path, exc)
+            return {}
+        entries = _decode_partition(partition, data)
+        if entries is None:
+            _LOGGER.debug("Ignoring invalid build cache file %s", path)
+            return {}
+        return entries
+
+    def _header_matches(self, root: Path) -> bool:
+        if self._header_valid is None:
+            try:
+                self._header_valid = json.loads((root / "cache.json").read_text(encoding="utf-8")) == _root_header()
+            except (OSError, ValueError):
+                self._header_valid = False
+        return self._header_valid
+
+    def _write_header(self, root: Path) -> None:
+        if self._header_matches(root):
+            return
+        # Partitions written under another header are stale as a whole.
+        for path in (root / "components").glob(f"*{_PARTITION_SUFFIX}"):
+            path.unlink(missing_ok=True)
+        _write_atomically(root / "cache.json", (json.dumps(_root_header(), sort_keys=True) + "\n").encode("utf-8"))
+        self._header_valid = True
+
+
+def _root_header() -> dict[str, object]:
+    return {"format": _FORMAT, "cacheModelVersion": CACHE_MODEL_VERSION, "codec": _CODEC, "hash": _HASH}
+
+
+def _partition_header(partition: str) -> dict[str, object]:
+    return {**_root_header(), "partition": partition}
+
+
+def _encode_partition(partition: str, entries: dict[_EntryKey, _JsonValue]) -> bytes:
+    lines = [_dumps(_partition_header(partition))]
+    lines.extend(_dumps([layer, key, entries[(layer, key)]]) for layer, key in sorted(entries))
+    return zstd.compress(("\n".join(lines) + "\n").encode("utf-8"), level=_COMPRESSION_LEVEL)
+
+
+def _decode_partition(partition: str, data: bytes) -> dict[_EntryKey, _JsonValue] | None:
+    try:
+        decompressor = zstd.ZstdDecompressor()
+        raw = decompressor.decompress(data, max_length=_MAX_PARTITION_BYTES)
+        if not decompressor.eof:
+            return None
+        lines = raw.decode("utf-8").splitlines()
+        if not lines or json.loads(lines[0]) != _partition_header(partition):
+            return None
+        entries: dict[_EntryKey, _JsonValue] = {}
+        for line in lines[1:]:
+            match json.loads(line):
+                case [str(layer), str(key), value] if value is not None:
+                    entries[(layer, key)] = value
+                case _:
+                    return None
+    except (zstd.ZstdError, UnicodeDecodeError, ValueError):
+        return None
+    return entries
+
+
+def _dumps(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def _write_atomically(path: Path, data: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as handle:
+        temp_path = Path(handle.name)
+        try:
+            handle.write(data)
+        except BaseException:
+            handle.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        temp_path.replace(path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise

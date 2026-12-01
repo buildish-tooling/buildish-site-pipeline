@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.planning.types import PlanningEvaluation
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.models.enums import DiagnosticSeverity
@@ -39,7 +40,10 @@ from .types import EvaluationArtifacts
 
 
 def collect_evaluation_artifacts(
-    *, planning: PlanningEvaluation, collector: DiagnosticCollector
+    *,
+    planning: PlanningEvaluation,
+    collector: DiagnosticCollector,
+    build_cache: BuildCache | None = None,
 ) -> EvaluationArtifacts:
     """Run the reusable validation phases and return their derived artifacts.
 
@@ -64,7 +68,9 @@ def collect_evaluation_artifacts(
     )
     route_inventory = validate_routes(planning, publication_index, collector)
     release_notes = validate_release_notes(planning, collector)
-    page_inventory = validate_page_scan(planning, collector, release_notes=release_notes)
+    page_inventory = validate_page_scan(
+        planning, collector, release_notes=release_notes, build_cache=build_cache
+    )
     if page_inventory.complete:
         validate_localization(
             planning=planning,

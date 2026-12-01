@@ -28,6 +28,7 @@ from pathlib import Path
 from types import FrameType
 from typing import TextIO
 
+from buildish_site_pipeline.build_cache import open_build_cache
 from buildish_site_pipeline.evaluation import (
     EvaluationMode,
     EvaluationRequest,
@@ -561,6 +562,11 @@ def _run_watch_cycle(
                 fail_on_severity=invocation.fail_on_severity,
             ),
             planning=planning,
+            build_cache=open_build_cache(
+                work_root=invocation.layout.work_root,
+                profile=invocation.profile,
+                use_cache=invocation.use_cache,
+            ),
         )
     except (InvocationError, SitePipelineCliError, PlanningInputFailure) as exc:
         return _failed_cycle_outcome(

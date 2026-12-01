@@ -251,6 +251,7 @@ class CheckInvocation:
     fail_on_severity: CheckFailureThreshold
     report_request: ReportRequest
     profile: ExecutionProfile = ExecutionProfile.LOCAL
+    use_cache: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +261,7 @@ class BuildInvocation:
     layout: RepositoryLayout
     report_request: ReportRequest
     profile: ExecutionProfile = ExecutionProfile.LOCAL
+    use_cache: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +280,7 @@ class WatchInvocation:
     report_request: ReportRequest
     unstable_event_request: WatchEventRequest | None
     profile: ExecutionProfile = ExecutionProfile.LOCAL
+    use_cache: bool = True
 
 
 CommandInvocation = (

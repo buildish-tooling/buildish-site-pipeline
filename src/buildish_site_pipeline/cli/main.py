@@ -407,11 +407,17 @@ def parse_invocation(argv: Sequence[str] | None = None) -> CommandInvocation:
             fail_on_severity=CheckFailureThreshold(namespace.fail_on_severity),
             report_request=report_request,
             profile=ExecutionProfile(namespace.profile),
+            use_cache=not namespace.no_cache,
         )
     if namespace.command == "build":
         if report_request is None:
             raise AssertionError("build requires a report request")
-        return BuildInvocation(layout=layout, report_request=report_request, profile=ExecutionProfile(namespace.profile))
+        return BuildInvocation(
+            layout=layout,
+            report_request=report_request,
+            profile=ExecutionProfile(namespace.profile),
+            use_cache=not namespace.no_cache,
+        )
     if namespace.command == "component-source-roots":
         return ComponentSourceRootsInvocation(layout=layout)
     if report_request is None:
@@ -422,6 +428,7 @@ def parse_invocation(argv: Sequence[str] | None = None) -> CommandInvocation:
         report_request=report_request,
         unstable_event_request=watch_event_request,
         profile=ExecutionProfile(namespace.profile),
+        use_cache=not namespace.no_cache,
     )
 
 
@@ -518,6 +525,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_report_arguments(watch_parser)
     for command_parser in (plan_parser, check_parser, build_parser, watch_parser):
         command_parser.add_argument("--profile", choices=[value.value for value in ExecutionProfile], default=ExecutionProfile.LOCAL.value, help="Input requirements: local or publication (default: local).")
+    for command_parser in (check_parser, build_parser, watch_parser):
+        command_parser.add_argument(
+            "--no-cache",
+            action="store_true",
+            help="Do not read or write the build cache (always off with --profile publication).",
+        )
     return parser
 
 

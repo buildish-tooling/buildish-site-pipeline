@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from buildish_site_pipeline.build_cache import SITE_PARTITION, BuildCache
 from buildish_site_pipeline.content_scope import context_exclusions, excluded_relative_path
 
 from dataclasses import dataclass
@@ -44,7 +45,8 @@ from . import diagnostic_codes
 from .collector import DiagnosticCollector
 from .limits import content_index_limit
 from .link_references import extract_link_references
-from .page_scan_record import PageScanRecord, scan_page_text
+from .page_scan_cache import scan_page_text_cached
+from .page_scan_record import PageScanRecord
 from .types import (
     ExtractedLinkReference,
     InventoryPage,
@@ -80,9 +82,11 @@ def validate_page_scan(
     collector: DiagnosticCollector,
     *,
     release_notes: ReleaseNotesInventory | None = None,
+    build_cache: BuildCache | None = None,
 ) -> PageInventory:
     """Build the shared page inventory and emit basic authored-page diagnostics."""
 
+    cache = build_cache if build_cache is not None else BuildCache.disabled()
     stop_after = content_index_limit() + 1
     pages: list[InventoryPage] = []
     for context in _page_root_contexts(planning):
@@ -91,6 +95,7 @@ def validate_page_scan(
                 context=context,
                 collector=collector,
                 max_pages=stop_after - len(pages),
+                cache=cache,
             )
         )
         if len(pages) >= stop_after:
@@ -202,6 +207,7 @@ def _scan_page_root(
     context: _PageRootContext,
     collector: DiagnosticCollector,
     max_pages: int,
+    cache: BuildCache,
 ) -> list[InventoryPage]:
     if max_pages <= 0:
         return []
@@ -260,6 +266,7 @@ def _scan_page_root(
                             entry=entry,
                             context=context,
                             collector=collector,
+                            cache=cache,
                         )
                     )
                     if len(pages) >= max_pages:
@@ -277,7 +284,7 @@ def _ordered_pages(pages: list[InventoryPage]) -> list[InventoryPage]:
 
 
 def _scan_page_file(
-    *, entry: Path, context: _PageRootContext, collector: DiagnosticCollector
+    *, entry: Path, context: _PageRootContext, collector: DiagnosticCollector, cache: BuildCache
 ) -> InventoryPage:
     relative_path = entry.relative_to(context.root).as_posix()
     try:
@@ -299,7 +306,12 @@ def _scan_page_file(
             extracted_links=(),
         )
 
-    record = scan_page_text(text, suffix=entry.suffix)
+    record = scan_page_text_cached(
+        text,
+        suffix=entry.suffix,
+        cache=cache,
+        partition=context.component_slug or SITE_PARTITION,
+    )
     _add_record_diagnostics(
         record=record,
         relative_path=relative_path,

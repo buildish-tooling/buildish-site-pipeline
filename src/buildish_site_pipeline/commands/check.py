@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from buildish_site_pipeline.build_cache import open_build_cache
 from buildish_site_pipeline.evaluation import (
     EvaluationMode,
     EvaluationRequest,
@@ -54,6 +55,11 @@ def run_check(invocation: CheckInvocation) -> CommandResult:
             fail_on_severity=invocation.fail_on_severity,
         ),
         planning=planning,
+        build_cache=open_build_cache(
+            work_root=invocation.layout.work_root,
+            profile=invocation.profile,
+            use_cache=invocation.use_cache,
+        ),
     )
     report = build_check_report(evaluation)
     exit_code = (

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from buildish_site_pipeline.build_cache import open_build_cache
 from buildish_site_pipeline.evaluation import (
     EvaluationMode,
     EvaluationRequest,
@@ -54,6 +55,11 @@ def run_build(invocation: BuildInvocation) -> CommandResult:
     evaluation = run_evaluation(
         request=EvaluationRequest(mode=EvaluationMode.BUILD),
         planning=planning,
+        build_cache=open_build_cache(
+            work_root=invocation.layout.work_root,
+            profile=invocation.profile,
+            use_cache=invocation.use_cache,
+        ),
     )
     if not evaluation.stage_gate.allowed or evaluation.build_plan is None:
         report = build_stage_run_report(

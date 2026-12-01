@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.models.enums import DiagnosticSeverity
 
 from . import diagnostic_codes
@@ -34,16 +35,25 @@ from buildish_site_pipeline.planning.types import PlanningEvaluation
 
 
 def run_evaluation(
-    *, request: EvaluationRequest, planning: PlanningEvaluation
+    *,
+    request: EvaluationRequest,
+    planning: PlanningEvaluation,
+    build_cache: BuildCache | None = None,
 ) -> EvaluationResult:
-    """Run the shared contextual validation pipeline."""
+    """Run the shared contextual validation pipeline.
+
+    A ``build_cache`` is saved after evaluation, so later runs reuse the
+    results of unchanged pages.
+    """
 
     build_plan_result = planning.build_plan_result
     collector = DiagnosticCollector()
     collector.extend(planning.diagnostics)
     if planning.watch_plan is not None:
         collector.extend(planning.watch_plan.diagnostics)
-    artifacts = collect_evaluation_artifacts(planning=planning, collector=collector)
+    artifacts = collect_evaluation_artifacts(planning=planning, collector=collector, build_cache=build_cache)
+    if build_cache is not None:
+        build_cache.save(complete=artifacts.page_inventory.complete)
     if build_plan_result.candidate is None:
         collector.add(
             severity=DiagnosticSeverity.ERROR,

@@ -205,6 +205,10 @@ No-surprise side effects inventory for the normal staging CLI:
   and `watch`. *(documented)*
 - Writes transient work data under the configured work root during staging.
   *(documented)*
+- Reads and writes a build cache under `cache/` in the work root for `check`,
+  `build`, and `watch` with the `local` profile. Cached values are decoded as
+  plain JSON and validated; unreadable or mismatching entries are recomputed.
+  The `publication` profile neither reads nor writes it. *(documented)*
 - Does not fetch source repositories, provider APIs, or remote content during
   `plan`, `check`, `build`, or `watch`. *(documented)*
 - Does not execute renderer commands, shell snippets, or repository-authored
@@ -223,6 +227,7 @@ No-surprise side effects inventory for the normal staging CLI:
 | CLI command | No command default | `check` is non-mutating; `build` and `watch` mutate stage/work outputs; `component-source-roots` prints local paths. | Stable command API. *(documented)* |
 | `--workspace-root` / `--catalog` | Current directory and `site/catalog.yaml` | Selects the trusted workspace and catalog input boundary. | Operator-controlled. *(documented)* |
 | `--report-output` | stdout | May write a report file; output is revalidated against forbidden stage/work roots. | Supported. *(documented)* |
+| `--no-cache` | Cache on with `--profile local`; always off with `--profile publication` | The build cache only saves work; a cache entry maps a page's content hash to its scan results. Whoever can write the cache can change local diagnostics, so publication runs do not use it. | Supported. *(documented)* |
 | `--unstable-events-output` | stdout when events are enabled | Watch-only event sink; must differ from report output. | Supported but event format is explicitly unstable. *(documented)* |
 | Local provider-size and route/count defaults | Documented safe operational defaults | Exceeding defaults should fail clearly unless a local operator policy raises them. | Override surface must remain local operator-controlled. *(documented)* |
 | Optional container image | Not required for Python package use | Adds container runtime and base-image assumptions. | Intended for CI/container-first use. *(documented)* |
@@ -398,6 +403,9 @@ Operators and integrators must:
   mounted content. *(documented)*
 - Treat provider snapshots as external data and enforce documented size/count
   limits or local operator-only overrides. *(documented)*
+- Restore a build cache in CI only from runs at the same or a higher trust
+  level, and run publication with `--profile publication`, which ignores the
+  cache. *(documented)*
 - Do not expose the CLI directly as a multi-tenant network service or remote
   build API without an additional isolation layer. *(inferred)*
 - Review optional container image, base image, dependency, and registry posture
@@ -419,6 +427,9 @@ Operators and integrators must:
   and threat-model guarantees as the stable CLI. *(documented)*
 - Running multiple pipeline processes against the same stage/work root and
   treating the result as synchronized. *(inferred)*
+- Treating results of a `local` run that used a restored build cache as
+  publication evidence. Such a cache is untrusted input; publication runs must
+  use the `publication` profile. *(documented)*
 
 ## §11a Known non-findings
 

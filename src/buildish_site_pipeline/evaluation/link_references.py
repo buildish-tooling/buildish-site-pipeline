@@ -19,14 +19,15 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import defaultdict, deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from mistletoe import Document
+from mistletoe import Document, span_token
 from mistletoe.block_token import BlockCode, BlockToken, CodeFence
-from mistletoe.span_token import AutoLink, InlineCode, Link, SpanToken
+from mistletoe.span_token import AutoLink, InlineCode, Link, RawText, SpanToken
 
 from buildish_site_pipeline.page_support import (
     ASCIIDOC_PAGE_EXTENSIONS,
@@ -64,6 +65,25 @@ _MARKDOWN_BLOCK_PREFIX_PATTERN = re.compile(
 _MARKDOWN_BREAK_PATTERN = re.compile(
     r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|=+)[ \t]*$"
 )
+
+
+# Link extraction only needs Link and AutoLink tokens, which require "[" or
+# "<" in the inline text. While _LINK_SCAN_ONLY is set, inline text without
+# either is kept as raw text instead of being fully tokenized, which skips
+# most of Mistletoe's inline work. Other Mistletoe users in the process are
+# unaffected. If Mistletoe stops calling span_token.tokenize_inner, results
+# stay the same and only the speedup is lost.
+_LINK_SCAN_ONLY: ContextVar[bool] = ContextVar("link_scan_only", default=False)
+_original_tokenize_inner = cast(Callable[[str], list[SpanToken]], span_token.tokenize_inner)
+
+
+def _link_scan_tokenize_inner(content: str) -> list[SpanToken]:
+    if _LINK_SCAN_ONLY.get() and "[" not in content and "<" not in content:
+        return [RawText(content)]
+    return _original_tokenize_inner(content)
+
+
+span_token.tokenize_inner = _link_scan_tokenize_inner
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +171,11 @@ def _markdown_links(*, text: str, source_line_offset: int) -> tuple[ExtractedLin
             for candidate in fast_candidates
         )
 
-    document = Document(text)
+    token = _LINK_SCAN_ONLY.set(True)
+    try:
+        document = Document(text)
+    finally:
+        _LINK_SCAN_ONLY.reset(token)
     lines = text.splitlines(keepends=True)
     leaf_blocks = tuple(_leaf_blocks(document))
     references: list[ExtractedLinkReference] = []
@@ -163,9 +187,12 @@ def _markdown_links(*, text: str, source_line_offset: int) -> tuple[ExtractedLin
         if index + 1 < len(leaf_blocks):
             next_start_line = getattr(leaf_blocks[index + 1], "line_number", len(lines) + 1)
         block_text = "".join(lines[start_line - 1 : next_start_line - 1])
+        targets = tuple(_token_targets(block))
+        if not targets and "href" not in block_text.lower():
+            continue
         references.extend(
             _markdown_block_links(
-                block=block,
+                targets=targets,
                 block_text=block_text,
                 source_line_offset=source_line_offset + start_line - 1,
             )
@@ -347,7 +374,10 @@ def _leaf_blocks(node: BlockToken) -> Iterator[BlockToken]:
 
 
 def _markdown_block_links(
-    *, block: BlockToken, block_text: str, source_line_offset: int
+    *,
+    targets: tuple[tuple[str, bool], ...],
+    block_text: str,
+    source_line_offset: int,
 ) -> tuple[ExtractedLinkReference, ...]:
     masked_text = _mask_inline_code(block_text)
     locator = _SourceLocator.for_text(masked_text)
@@ -362,7 +392,7 @@ def _markdown_block_links(
     )
     markdown_candidates = _index_markdown_link_candidates(masked_text)
     autolink_cursor = 0
-    for href, is_autolink in _token_targets(block):
+    for href, is_autolink in targets:
         if is_autolink:
             candidate = _find_autolink_candidate(masked_text, href, autolink_cursor)
             if candidate is not None:

@@ -471,6 +471,40 @@ Inline example: `<a href="missing/">Missing</a>`
                 [reference.href for reference in references], expected_hrefs
             )
 
+    def test_links_in_every_table_cell_are_extracted(self) -> None:
+        # Mistletoe gives cells of one row the same line number, so the text
+        # sliced for a non-last cell is empty; its link must still be kept.
+        references = extract_link_references(
+            source_path=Path("index.md"),
+            text=(
+                "Intro `code`.\n\n"
+                "| Need | Choice |\n"
+                "| ---- | ------ |\n"
+                "| [first](first/) | plain |\n"
+                "| plain | [second](second/) |\n"
+            ),
+        )
+
+        self.assertEqual([link.href for link in references], ["first/", "second/"])
+
+    def test_autolinks_and_html_links_without_brackets_are_extracted(self) -> None:
+        references = extract_link_references(
+            source_path=Path("index.md"),
+            text='Text `code`.\n\nSee <https://example.org/a> and <a href="b/">b</a>.\n\nPlain *em*.\n',
+        )
+
+        self.assertEqual([link.href for link in references], ["https://example.org/a", "b/"])
+
+    def test_link_scan_does_not_change_mistletoe_for_other_callers(self) -> None:
+        extract_link_references(source_path=Path("index.md"), text="Text `code` [a](a/).\n")
+
+        paragraph = MistletoeDocument("Plain *em* text.\n").children[0]
+
+        self.assertEqual(
+            [type(child).__name__ for child in paragraph.children],
+            ["RawText", "Emphasis", "RawText"],
+        )
+
     def test_approximate_same_line_occurrences_are_not_collapsed(self) -> None:
         collector = DiagnosticCollector()
         planning = self._planning(

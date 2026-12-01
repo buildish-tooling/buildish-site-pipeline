@@ -33,7 +33,7 @@ metadata instead of burying it in ad hoc coordinator logic.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -89,7 +89,7 @@ from buildish_site_pipeline.planning.types import (
 )
 from buildish_site_pipeline.models.validation.paths import validate_stage_relative_path
 
-from .file_writes import write_utf8_text_file
+from .file_writes import write_utf8_text_chunks, write_utf8_text_file
 from .front_matter import (
     build_component_front_matter,
     build_page_front_matter,
@@ -294,8 +294,6 @@ def _write_aggregate_files(
     translations = _build_translation_entries(page_contributions)
     compatibility = _build_compatibility_entries(build_plan)
     mounts = _build_mount_entries(build_plan)
-    content_index = _build_content_index_entries(build_plan, page_contributions)
-
     releases_path = (
         _write_items_file(data_root / "releases.json", releases) if releases else None
     )
@@ -318,9 +316,13 @@ def _write_aggregate_files(
     mounts_path = (
         _write_items_file(data_root / "mounts.json", mounts) if mounts else None
     )
+    # One entry per page, written as it is built.
     content_index_path = (
-        _write_items_file(data_root / "content-index.json", content_index)
-        if content_index
+        _write_items_file(
+            data_root / "content-index.json",
+            _iter_content_index_entries(build_plan, page_contributions),
+        )
+        if page_contributions
         else None
     )
 
@@ -375,9 +377,9 @@ def _write_aggregate_files(
             aggregate_dependencies_path.relative_to(layout.next_stage_root)
         ),
     )
-    _write_json_file(
+    write_utf8_text_chunks(
         unit_contributions_path,
-        PersistedUnitContributionsV1(units=unit_contribution_manifests),
+        _persisted_unit_contributions_chunks(unit_contribution_manifests),
     )
     _write_json_file(
         output_ownership_path,
@@ -1022,7 +1024,13 @@ def _build_content_index_entries(
     build_plan: EffectiveBuildPlan,
     page_contributions: tuple[StagedPageContributionWire, ...],
 ) -> list[ContentIndexEntry]:
-    entries = []
+    return list(_iter_content_index_entries(build_plan, page_contributions))
+
+
+def _iter_content_index_entries(
+    build_plan: EffectiveBuildPlan,
+    page_contributions: tuple[StagedPageContributionWire, ...],
+) -> Iterator[ContentIndexEntry]:
     for contribution in page_contributions:
         page_url = contribution.public_url or contribution.canonical_url
         if page_url is None:
@@ -1030,8 +1038,7 @@ def _build_content_index_entries(
                 f"Content index entry is missing a public URL: {contribution.stage_relative_path}"
             )
         provider_context = _provider_mapping(contribution.version_context)
-        entries.append(
-            ContentIndexEntry(
+        yield ContentIndexEntry(
                 id=f"{contribution.component_slug}:{contribution.artifact_key or 'component'}:{contribution.public_path}",
                 component_slug=contribution.component_slug,
                 artifact_key=contribution.artifact_key,
@@ -1066,9 +1073,7 @@ def _build_content_index_entries(
                 if contribution.version_kind is not None
                 else None,
                 version_label=contribution.version,
-            ),
-        )
-    return entries
+            )
 
 
 def _compatibility_entry(
@@ -1476,21 +1481,54 @@ def _route_entry(
     )
 
 
-def _write_items_file(path: Path, items: list[Any]) -> str:
-    _write_json_file(path, {"items": items})
+def _write_items_file(path: Path, items: Iterable[Any]) -> str:
+    write_utf8_text_chunks(path, _items_chunks(items))
     return str(Path("data") / path.name)
+
+
+def _items_chunks(items: Iterable[Any]) -> Iterator[str]:
+    """``{"items": [...]}`` as ``_write_json_file`` formats it, one item at a time."""
+
+    yield '{\n  "items": [\n'
+    separator = ""
+    for item in items:
+        yield separator
+        yield _serialize_item(item, indent="    ")
+        separator = ",\n"
+    yield "\n  ]\n}\n"
+
+
+def _persisted_unit_contributions_chunks(
+    units: tuple[UnitContributionManifestWire, ...],
+) -> Iterator[str]:
+    """The indented model dump of ``PersistedUnitContributionsV1``, one unit at a time."""
+
+    skeleton = PersistedUnitContributionsV1(units=()).model_dump_json(
+        indent=2, exclude_none=True, by_alias=True
+    )
+    head, empty_units, tail = skeleton.partition('"units": []')
+    if not units or not empty_units:
+        yield _json_model_text(PersistedUnitContributionsV1(units=units)) + "\n"
+        return
+    yield head + '"units": [\n'
+    separator = ""
+    for unit in units:
+        yield separator
+        yield _serialize_item(unit, indent="    ")
+        separator = ",\n"
+    yield "\n  ]" + tail + "\n"
+
+
+def _json_model_text(value: Any) -> str:
+    return str(value.model_dump_json(indent=2, exclude_none=True, by_alias=True))
 
 
 def _write_json_file(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     if hasattr(value, "model_dump_json"):
-        serialized = value.model_dump_json(indent=2, exclude_none=True, by_alias=True)
+        serialized = _json_model_text(value)
     elif isinstance(value, dict) and "items" in value:
-        serialized = '{\n  "items": [\n'
-        serialized += ",\n".join(
-            _serialize_item(item, indent="    ") for item in value["items"]
-        )
-        serialized += "\n  ]\n}"
+        serialized = "".join(_items_chunks(value["items"])).removesuffix("\n")
     else:
         serialized = (
             "[\n"

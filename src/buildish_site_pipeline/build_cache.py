@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import tempfile
 from compression import zstd
 from pathlib import Path
@@ -54,6 +55,12 @@ _LOGGER = logging.getLogger(__name__)
 
 type _EntryKey = tuple[str, str]
 type _JsonValue = object
+# Entries stay encoded as their JSON line until read: far smaller than the
+# decoded values, and saved again unchanged.
+type _EntryLine = str
+
+# The layer and key that start every entry line, as JSON string contents.
+_ENTRY_PREFIX = re.compile(r'\["((?:[^"\\]|\\.)*)","((?:[^"\\]|\\.)*)",')
 
 
 def open_build_cache(*, work_root: Path, profile: ExecutionProfile, use_cache: bool) -> BuildCache:
@@ -74,8 +81,8 @@ class BuildCache:
     def __init__(self, root: Path | None) -> None:
         self._root = root
         self._header_valid: bool | None = None
-        self._loaded: dict[str, dict[_EntryKey, _JsonValue]] = {}
-        self._used: dict[str, dict[_EntryKey, _JsonValue]] = {}
+        self._loaded: dict[str, dict[_EntryKey, _EntryLine]] = {}
+        self._used: dict[str, dict[_EntryKey, _EntryLine]] = {}
         self._used_layers: set[str] = set()
         self._changed: set[str] = set()
         self._partial = False
@@ -96,10 +103,19 @@ class BuildCache:
         if self._root is None:
             return None
         self._used_layers.add(layer)
-        value = self._partition(partition).get((layer, key))
-        if value is not None:
-            self._used.setdefault(partition, {})[(layer, key)] = value
-        return value
+        line = self._partition(partition).get((layer, key))
+        if line is None:
+            return None
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return None
+        match entry:
+            case [str(), str(), value] if value is not None:
+                self._used.setdefault(partition, {})[(layer, key)] = line
+                return value
+            case _:
+                return None
 
     def put(self, partition: str, layer: str, key: str, value: _JsonValue) -> None:
         """Record a value computed in this run."""
@@ -107,9 +123,10 @@ class BuildCache:
         if self._root is None:
             return
         self._used_layers.add(layer)
-        if self._partition(partition).get((layer, key)) != value:
+        line = _dumps([layer, key, value])
+        if self._partition(partition).get((layer, key)) != line:
             self._changed.add(partition)
-        self._used.setdefault(partition, {})[(layer, key)] = value
+        self._used.setdefault(partition, {})[(layer, key)] = line
 
     def mark_partial(self) -> None:
         """Record that this run did not cover the whole site."""
@@ -154,14 +171,14 @@ class BuildCache:
         except OSError as exc:
             _LOGGER.warning("Could not save the build cache in %s: %s", root, exc)
 
-    def _partition(self, partition: str) -> dict[_EntryKey, _JsonValue]:
+    def _partition(self, partition: str) -> dict[_EntryKey, _EntryLine]:
         loaded = self._loaded.get(partition)
         if loaded is None:
             loaded = self._read_partition(partition)
             self._loaded[partition] = loaded
         return loaded
 
-    def _read_partition(self, partition: str) -> dict[_EntryKey, _JsonValue]:
+    def _read_partition(self, partition: str) -> dict[_EntryKey, _EntryLine]:
         root = self._root
         if root is None or not self._header_matches(root):
             return {}
@@ -205,13 +222,15 @@ def _partition_header(partition: str) -> dict[str, object]:
     return {**_root_header(), "partition": partition}
 
 
-def _encode_partition(partition: str, entries: dict[_EntryKey, _JsonValue]) -> bytes:
+def _encode_partition(partition: str, entries: dict[_EntryKey, _EntryLine]) -> bytes:
     lines = [_dumps(_partition_header(partition))]
-    lines.extend(_dumps([layer, key, entries[(layer, key)]]) for layer, key in sorted(entries))
+    lines.extend(entries[entry_key] for entry_key in sorted(entries))
     return zstd.compress(("\n".join(lines) + "\n").encode("utf-8"), level=_COMPRESSION_LEVEL)
 
 
-def _decode_partition(partition: str, data: bytes) -> dict[_EntryKey, _JsonValue] | None:
+def _decode_partition(partition: str, data: bytes) -> dict[_EntryKey, _EntryLine] | None:
+    """Index entry lines by layer and key; values are decoded when read."""
+
     try:
         decompressor = zstd.ZstdDecompressor()
         raw = decompressor.decompress(data, max_length=_MAX_PARTITION_BYTES)
@@ -220,16 +239,19 @@ def _decode_partition(partition: str, data: bytes) -> dict[_EntryKey, _JsonValue
         lines = raw.decode("utf-8").splitlines()
         if not lines or json.loads(lines[0]) != _partition_header(partition):
             return None
-        entries: dict[_EntryKey, _JsonValue] = {}
+        entries: dict[_EntryKey, _EntryLine] = {}
         for line in lines[1:]:
-            match json.loads(line):
-                case [str(layer), str(key), value] if value is not None:
-                    entries[(layer, key)] = value
-                case _:
-                    return None
+            prefix = _ENTRY_PREFIX.match(line)
+            if prefix is None:
+                return None
+            entries[(_json_string(prefix[1]), _json_string(prefix[2]))] = line
     except (zstd.ZstdError, UnicodeDecodeError, ValueError):
         return None
     return entries
+
+
+def _json_string(contents: str) -> str:
+    return json.loads(f'"{contents}"') if "\\" in contents else contents
 
 
 def _dumps(value: object) -> str:

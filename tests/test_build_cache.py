@@ -54,6 +54,28 @@ class BuildCacheTests(unittest.TestCase):
         self.assertIsNone(cache.get("comp", "scan", "missing"))
         self.assertIsNone(cache.get("comp", "other-layer", "k1"))
 
+    def test_keys_needing_json_escapes_are_read_back(self) -> None:
+        keys = ('quote"d', "back\\slash", "tab\tnew\nline", "unicode é ✓", 'end\\"')
+        self._saved({("comp", "layer\\x", key): index for index, key in enumerate(keys)})
+
+        cache = BuildCache(self.root)
+
+        for index, key in enumerate(keys):
+            with self.subTest(key=key):
+                self.assertEqual(cache.get("comp", "layer\\x", key), index)
+
+    def test_malformed_entry_value_is_a_miss_for_that_entry_only(self) -> None:
+        self._saved({("comp", "scan", "a"): 1, ("comp", "scan", "c"): 3})
+        header, *entries = zstd.decompress(self._partition_file("comp").read_bytes()).splitlines()
+        lines = [header, *entries[:1], b'["scan","b",{broken', b'["scan","n",null]', *entries[1:]]
+        self._partition_file("comp").write_bytes(zstd.compress(b"\n".join(lines) + b"\n"))
+
+        cache = BuildCache(self.root)
+
+        self.assertEqual((cache.get("comp", "scan", "a"), cache.get("comp", "scan", "c")), (1, 3))
+        self.assertIsNone(cache.get("comp", "scan", "b"))
+        self.assertIsNone(cache.get("comp", "scan", "n"))
+
     def test_save_keeps_only_entries_used_by_the_run(self) -> None:
         self._saved({("comp", "scan", "old"): 1, ("comp", "scan", "kept"): 2})
         cache = BuildCache(self.root)

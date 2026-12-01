@@ -285,22 +285,20 @@ def _initial_pages(
         layout[sections[page_index % len(sections)]].append(f"page-{page_index:04d}")
 
     pages = {
-        "_index.md": _page(
+        "_index.md": _index_page(
             rng,
             title=f"{slug} documentation",
             weight=1,
-            links=[f"{section}/" for section in sections],
-            paragraphs=3,
+            children=[f"{section}/" for section in sections],
         )
     }
     for section_index, section in enumerate(sections):
         names = layout[section]
-        pages[f"{section}/_index.md"] = _page(
+        pages[f"{section}/_index.md"] = _index_page(
             rng,
             title=f"Section {section_index}",
             weight=section_index + 1,
-            links=[f"{name}/" for name in names],
-            paragraphs=2,
+            children=[f"{name}/" for name in names],
         )
         for name_index, name in enumerate(names):
             links = [f"../{rng.choice(names)}/" for _ in range(3)]
@@ -308,7 +306,7 @@ def _initial_pages(
             links.append(f"/components/{rng.choice(slugs)}/")
             links.append("https://example.org/reference")
             # Mostly ~7 KB pages, with a long tail like real docs.
-            paragraphs = 30 if rng.random() > 0.9 else rng.randint(6, 12)
+            paragraphs = 70 if rng.random() > 0.9 else rng.randint(16, 32)
             pages[f"{section}/{name}.md"] = _page(
                 rng,
                 title=f"{section} {name}",
@@ -319,10 +317,19 @@ def _initial_pages(
     return pages
 
 
-def _page(
-    rng: random.Random, *, title: str, weight: int, links: list[str], paragraphs: int
-) -> str:
-    parts = [
+# Per-paragraph rates measured on the Buildish site docs (2026-12): 12% of
+# paragraphs hold links (1.7 on average), 49% hold inline code, and pages have
+# ~9 headings, ~2 code blocks and ~2 tables per ~24 paragraphs.
+_LINKED_PARAGRAPH_RATE = 0.12
+_INLINE_CODE_RATE = 0.5
+_HEADING_RATE = 0.36
+_CODE_BLOCK_RATE = 0.09
+_TABLE_RATE = 0.09
+_TABLE_ROW_LINK_RATE = 0.3
+
+
+def _front_matter(rng: random.Random, *, title: str, weight: int) -> list[str]:
+    return [
         "---",
         f"title: {title}",
         f"weight: {weight}",
@@ -333,18 +340,48 @@ def _page(
         f"# {title}",
         "",
     ]
-    for paragraph_index in range(paragraphs):
-        if paragraph_index % 4 == 0:
-            parts += [f"## {rng.choice(_WORDS).capitalize()} {paragraph_index}", ""]
-        sentence_words = [rng.choice(_WORDS) for _ in range(rng.randint(90, 120))]
-        if links:
-            target = links[paragraph_index % len(links)]
-            sentence_words.insert(rng.randrange(len(sentence_words)), f"[{rng.choice(_WORDS)}]({target})")
-        sentence_words.insert(rng.randrange(len(sentence_words)), f"`{rng.choice(_WORDS)}`")
-        parts += [" ".join(sentence_words) + ".", ""]
-        if paragraph_index % 5 == 2:
+
+
+def _index_page(rng: random.Random, *, title: str, weight: int, children: list[str]) -> str:
+    parts = _front_matter(rng, title=title, weight=weight)
+    parts += [_sentence(rng, rng.randint(24, 36)), ""]
+    parts += [f"- [{child.rstrip('/')}]({child})" for child in children]
+    return "\n".join([*parts, ""])
+
+
+def _sentence(rng: random.Random, word_count: int) -> str:
+    return " ".join(rng.choice(_WORDS) for _ in range(word_count)) + "."
+
+
+def _page(
+    rng: random.Random, *, title: str, weight: int, links: list[str], paragraphs: int
+) -> str:
+    parts = _front_matter(rng, title=title, weight=weight)
+    link_cycle = 0
+    for _ in range(paragraphs):
+        if rng.random() < _HEADING_RATE:
+            parts += [f"## {rng.choice(_WORDS).capitalize()} {rng.choice(_WORDS)}", ""]
+        words = [rng.choice(_WORDS) for _ in range(rng.randint(24, 36))]
+        if rng.random() < _LINKED_PARAGRAPH_RATE:
+            for _ in range(1 if rng.random() < 0.3 else 2):
+                target = links[link_cycle % len(links)]
+                link_cycle += 1
+                words.insert(rng.randrange(len(words)), f"[{rng.choice(_WORDS)}]({target})")
+        if rng.random() < _INLINE_CODE_RATE:
+            words.insert(rng.randrange(len(words)), f"`{rng.choice(_WORDS)}`")
+        parts += [" ".join(words) + ".", ""]
+        if rng.random() < _CODE_BLOCK_RATE:
             # Link-like text in code must not count as a link.
             parts += ["```text", "[not a link](missing-target/)", "```", ""]
+        if rng.random() < _TABLE_RATE:
+            parts += ["| Name | Detail | Notes |", "| ---- | ------ | ----- |"]
+            for _ in range(rng.randint(3, 5)):
+                first = rng.choice(_WORDS)
+                if rng.random() < _TABLE_ROW_LINK_RATE:
+                    first = f"[{first}]({links[link_cycle % len(links)]})"
+                    link_cycle += 1
+                parts.append(f"| {first} | {rng.choice(_WORDS)} | {rng.choice(_WORDS)} |")
+            parts.append("")
     return "\n".join(parts)
 
 

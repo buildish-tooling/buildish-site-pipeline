@@ -175,6 +175,20 @@ class FrontMatterHelpersTests(unittest.TestCase):
             self.assertEqual(staged_post["title"], "Authored Title")
             self.assertEqual(staged_post["description"], "Authored description")
 
+    def test_stage_authored_page_writes_one_blank_line_after_front_matter(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            source_path = Path(tempdir) / "guide.md"
+            destination_path = Path(tempdir) / "staged.md"
+            source_path.write_text("---\ntitle: Guide\n---\n\n\nBody.\n", encoding="utf-8")
+
+            stage_authored_page(
+                source_path=source_path,
+                destination_path=destination_path,
+                namespace=None,
+            )
+
+            self.assertEqual(destination_path.read_text(encoding="utf-8"), "---\ntitle: Guide\n---\n\nBody.")
+
     def test_stage_authored_page_accepts_crlf_front_matter(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             source_path = Path(tempdir) / "guide.md"

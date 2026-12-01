@@ -294,7 +294,8 @@ def stage_authored_page(
             mode="json", by_alias=True, exclude_none=True
         )
     destination_path.parent.mkdir(parents=True, exist_ok=True)
-    rendered_post = _frontmatter_post_with_metadata(post.content, stored_metadata)
+    # One blank line after the front matter, as finalize_staged_page writes.
+    rendered_post = _frontmatter_post_with_metadata(post.content.lstrip("\n"), stored_metadata)
     write_utf8_text_file(destination_path, frontmatter.dumps(rendered_post))
     return StagedAuthoredPage(
         authored_metadata=authored_metadata,

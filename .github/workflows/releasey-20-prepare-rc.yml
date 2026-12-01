@@ -57,8 +57,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -93,8 +93,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -136,8 +136,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Prepare the release-candidate destination
         run: |
           echo "TBD: configure and prepare the Buildish release-candidate destination."
@@ -161,8 +161,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -222,8 +222,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -261,8 +261,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -301,8 +301,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
       - name: Fetch remote heads and tags
         run: |
           git fetch --force --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'

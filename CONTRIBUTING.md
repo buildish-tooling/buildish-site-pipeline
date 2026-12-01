@@ -22,7 +22,7 @@ Thank you for considering a contribution to Buildish.
 
 The repository checks use:
 
-- Python 3.13 or newer, matching `pyproject.toml`;
+- Python 3.15 or newer, matching `pyproject.toml`;
 - [uv](https://docs.astral.sh/uv/) for the locked Python environment;
 - GNU Make for the documented task entrypoints;
 - Java 21 or newer, `curl`, and `tar` for the Apache RAT license check; and

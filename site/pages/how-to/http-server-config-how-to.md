@@ -33,7 +33,7 @@ when the deployment target is GitHub Pages.
 You need:
 
 - a successful `site-pipeline build` and its completed stage directory;
-- Python 3.13 or newer to run the copyable reference adapter; and
+- Python 3.15 or newer to run the copyable reference adapter; and
 - for the Apache path, control of an Apache httpd 2.4 server or virtual-host
   configuration with `mod_rewrite` enabled.
 

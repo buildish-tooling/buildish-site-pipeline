@@ -1081,7 +1081,7 @@ class WatchInternalTests(unittest.TestCase):
                 catalog_path=workspace_root / "site/catalog.yaml",
                 provider_snapshot_path=workspace_root / "provider-snapshot.json",
             )
-            sentinel = SimpleNamespace(report=_watch_report(cycle=4), trusted_stage=None, watch_roots=(workspace_root,))
+            expected_outcome = SimpleNamespace(report=_watch_report(cycle=4), trusted_stage=None, watch_roots=(workspace_root,))
 
             with mock.patch.object(
                 watch_command,
@@ -1106,7 +1106,7 @@ class WatchInternalTests(unittest.TestCase):
             ), mock.patch.object(
                 watch_command,
                 "_failed_cycle_outcome",
-                return_value=sentinel,
+                return_value=expected_outcome,
             ) as failed_outcome:
                 outcome = _run_watch_cycle(
                     invocation=invocation,
@@ -1116,7 +1116,7 @@ class WatchInternalTests(unittest.TestCase):
                     dirty_paths=(workspace_root / "site/content/index.md",),
                 )
 
-        self.assertIs(outcome, sentinel)
+        self.assertIs(outcome, expected_outcome)
         failed_outcome.assert_called_once()
 
     def test_run_watch_cycle_returns_failed_outcome_when_published_stage_is_not_trusted(self) -> None:
@@ -1142,7 +1142,7 @@ class WatchInternalTests(unittest.TestCase):
                 layout=SimpleNamespace(next_stage_root=workspace_root / "site/.stage.next"),
             )
             publication = SimpleNamespace(stage_root=workspace_root / "site/.stage", manifest_path=workspace_root / "site/.stage/manifest.json")
-            sentinel = SimpleNamespace(report=_watch_report(cycle=5), trusted_stage=None, watch_roots=(workspace_root,))
+            expected_outcome = SimpleNamespace(report=_watch_report(cycle=5), trusted_stage=None, watch_roots=(workspace_root,))
 
             with mock.patch.object(
                 watch_command,
@@ -1181,7 +1181,7 @@ class WatchInternalTests(unittest.TestCase):
             ), mock.patch.object(
                 watch_command,
                 "_failed_cycle_outcome",
-                return_value=sentinel,
+                return_value=expected_outcome,
             ) as failed_outcome:
                 outcome = _run_watch_cycle(
                     invocation=invocation,
@@ -1191,7 +1191,7 @@ class WatchInternalTests(unittest.TestCase):
                     dirty_paths=(workspace_root / "site/content/index.md",),
                 )
 
-        self.assertIs(outcome, sentinel)
+        self.assertIs(outcome, expected_outcome)
         failed_outcome.assert_called_once()
 
     def test_dirty_unit_ids_detect_site_vendor_and_component_inputs(self) -> None:

@@ -121,7 +121,7 @@ class ContainerImageUpdateTests(unittest.TestCase):
         self.containerfile = self.root / image_dir / "Containerfile"
         self.containerfile.write_text(
             f"FROM ghcr.io/astral-sh/uv:0.12.1@sha256:{'a' * 64} AS uvbin\n"
-            f"FROM docker.io/library/python:3.13-bookworm@sha256:{'b' * 64}\n"
+            f"FROM docker.io/library/python:3.15-bookworm@sha256:{'b' * 64}\n"
             "COPY --from=uvbin /uv /usr/local/bin/uv\n",
             encoding="utf-8",
         )
@@ -134,8 +134,8 @@ class ContainerImageUpdateTests(unittest.TestCase):
 
         after = collect_container_base_image_entries(self.root)
 
-        self.assertEqual([entry.version for entry in after], ["0.13.5", "3.13-bookworm"])
-        self.assertEqual(after[1].source_reference, f"docker.io/library/python:3.13-bookworm@sha256:{'c' * 64}")
+        self.assertEqual([entry.version for entry in after], ["0.13.5", "3.15-bookworm"])
+        self.assertEqual(after[1].source_reference, f"docker.io/library/python:3.15-bookworm@sha256:{'c' * 64}")
         self.assertEqual(
             [entry.captured_legal_files for entry in before],
             [entry.captured_legal_files for entry in after],
@@ -143,9 +143,9 @@ class ContainerImageUpdateTests(unittest.TestCase):
 
     def test_unsupported_python_tags_are_rejected(self) -> None:
         original = self.containerfile.read_text(encoding="utf-8")
-        for tag in ("3.15-bookworm", "3.13-alpine", "3.13-bookworm-extra"):
+        for tag in ("3.13-bookworm", "3.15-alpine", "3.15-bookworm-extra"):
             with self.subTest(tag=tag):
-                self.containerfile.write_text(original.replace("3.13-bookworm", tag), encoding="utf-8")
+                self.containerfile.write_text(original.replace("3.15-bookworm", tag), encoding="utf-8")
                 with self.assertRaisesRegex(RuntimeError, "outside.*supported tags"):
                     collect_container_base_image_entries(self.root)
 

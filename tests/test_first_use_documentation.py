@@ -90,9 +90,9 @@ class FirstUseDocumentationTests(unittest.TestCase):
         contributing = _CONTRIBUTING.read_text(encoding="utf-8")
         project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
 
-        self.assertEqual(project["project"]["requires-python"], ">=3.13")
+        self.assertEqual(project["project"]["requires-python"], ">=3.15")
         for prerequisite in (
-            "Python 3.13 or newer",
+            "Python 3.15 or newer",
             "uv sync --frozen",
             "Java 21 or newer",
             "make help",

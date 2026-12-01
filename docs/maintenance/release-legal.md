@@ -77,7 +77,7 @@ The Containerfile is the single source of image versions and digest pins. The
 curated manifest in `tools/site-pipeline-image/legal/base-image-bundles.toml`
 maps image repositories and supported tag patterns to stable legal-file paths.
 `make check` rejects unpinned images, unknown repositories, unsupported tags,
-and missing curated files. Python stays on `3.13-bookworm`; Renovate permits
+and missing curated files. Python stays on `3.15-bookworm`; Renovate permits
 digest updates within that baseline. Routine digest and uv version updates
 need only change the Containerfile.
 

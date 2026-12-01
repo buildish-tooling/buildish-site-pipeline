@@ -599,7 +599,7 @@ directory = { path = ".", editable = true }
             "\n".join(
                 (
                     "FROM ghcr.io/astral-sh/uv:0.9.7@sha256:ba4857bf2a068e9bc0e64eed8563b065908a4cd6bfb66b531a9c424c8e25e142 AS uvbin",
-                    "FROM docker.io/library/python:3.13-bookworm@sha256:345d669f21b1ab934cb67f2015a713ec041bb2ebb8e3f069484839361f64cc53",
+                    "FROM docker.io/library/python:3.15-bookworm@sha256:345d669f21b1ab934cb67f2015a713ec041bb2ebb8e3f069484839361f64cc53",
                     "COPY --from=uvbin /uv /bin/uv",
                     "COPY --from=uvbin /uvx /bin/uvx",
                     "",

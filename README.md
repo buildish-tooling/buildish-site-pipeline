@@ -55,7 +55,7 @@ versioned release coordinates.
 
 Site Pipeline does not currently document a package-index installation
 coordinate. The reproducible first-use path is a source checkout with
-[uv](https://docs.astral.sh/uv/) and Python 3.13 or newer:
+[uv](https://docs.astral.sh/uv/) and Python 3.15 or newer:
 
 ```bash
 git clone https://github.com/buildish-tooling/buildish-site-pipeline.git

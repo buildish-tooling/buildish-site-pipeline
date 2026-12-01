@@ -15,7 +15,7 @@
 
 [[bundles]]
 repository = "docker.io/library/python"
-tag-pattern = '3\.13-bookworm'
+tag-pattern = '3\.15-bookworm'
 name = "python"
 output-key = "python"
 home-page = "https://www.python.org/"

@@ -180,7 +180,7 @@ Reachability preconditions:
 
 Runtime assumptions:
 
-- Python 3.13 or newer is available. *(documented)*
+- Python 3.15 or newer is available. *(documented)*
 - The process can read declared local inputs and write configured reports,
   work roots, and stage roots. *(inferred)*
 - Filesystem semantics are close enough to `pathlib.Path.resolve()` and
@@ -219,7 +219,7 @@ No-surprise side effects inventory for the normal staging CLI:
 
 | Variant or knob | Default | Security effect | Maintainer stance |
 | --- | --- | --- | --- |
-| Python version | `>=3.13` | The model assumes current Python 3.13 `pathlib`, typing, and dependency behavior. | Required by package metadata. *(documented)* |
+| Python version | `>=3.15` | The model assumes current Python 3.15 `pathlib`, typing, and dependency behavior. | Required by package metadata. *(documented)* |
 | CLI command | No command default | `check` is non-mutating; `build` and `watch` mutate stage/work outputs; `component-source-roots` prints local paths. | Stable command API. *(documented)* |
 | `--workspace-root` / `--catalog` | Current directory and `site/catalog.yaml` | Selects the trusted workspace and catalog input boundary. | Operator-controlled. *(documented)* |
 | `--report-output` | stdout | May write a report file; output is revalidated against forbidden stage/work roots. | Supported. *(documented)* |

@@ -73,8 +73,8 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Install Python 3.13 for uv-managed commands
-        run: uv python install 3.13
+      - name: Install Python 3.15 for uv-managed commands
+        run: uv python install 3.15
 
       - name: Run make check
         run: make check

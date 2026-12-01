@@ -34,7 +34,7 @@ class ContainerImageVerificationTests(unittest.TestCase):
         shutil.copytree(image_dir / "legal", self.root / image_dir / "legal")
         (self.root / image_dir / "Containerfile").write_text(
             f"FROM ghcr.io/astral-sh/uv:0.13.5@sha256:{'a' * 64} AS uvbin\n"
-            f"FROM docker.io/library/python:3.13-bookworm@sha256:{'b' * 64}\n"
+            f"FROM docker.io/library/python:3.15-bookworm@sha256:{'b' * 64}\n"
             "COPY --from=uvbin /uv /uvx /usr/local/bin/\n",
             encoding="utf-8",
         )

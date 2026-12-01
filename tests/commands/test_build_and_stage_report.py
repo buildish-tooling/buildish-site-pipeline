@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import buildish_site_pipeline.commands.build as build_command
+from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.cli.contract import (
     ApplicationExitCode,
     BuildInvocation,
@@ -93,6 +94,19 @@ class BuildAndStageReportTests(unittest.TestCase):
             workspace_root=workspace_root,
             private_roots=(invocation.layout.work_root, invocation.layout.stage_root),
         )
+
+    def test_run_build_rejects_non_empty_stage_before_loading_inputs(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            workspace_root = Path(temp_dir)
+            invocation = self._build_invocation(workspace_root)
+            invocation.layout.stage_root.mkdir(parents=True)
+            (invocation.layout.stage_root / "manifest.json").write_text("{}\n", encoding="utf-8")
+
+            with mock.patch.object(build_command, "load_workspace_inputs") as load_inputs:
+                with self.assertRaisesRegex(StageIntegrityError, "absent or empty"):
+                    build_command.run_build(invocation)
+
+        load_inputs.assert_not_called()
 
     def test_run_build_publishes_stage_when_evaluation_allows_it(self) -> None:
         with TemporaryDirectory() as temp_dir:

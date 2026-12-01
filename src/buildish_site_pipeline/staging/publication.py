@@ -95,6 +95,17 @@ def validate_visible_stage_target_path(stage_root: Path) -> None:
         )
 
 
+def validate_initial_stage_target(stage_root: Path) -> None:
+    """Reject a stage root that initial publication would refuse, before building.
+
+    Publication repeats this check, because the stage root can change while
+    the build runs.
+    """
+
+    validate_visible_stage_target_path(stage_root)
+    _validate_initial_stage_root(stage_root.resolve(strict=False))
+
+
 def validate_materialized_stage_tree(stage_root: Path) -> None:
     """Reject staged trees that contain symlinked files or directories."""
 

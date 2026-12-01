@@ -24,6 +24,7 @@ from buildish_site_pipeline.evaluation import (
 from buildish_site_pipeline.models.enums import PlanningTarget, StageCommand
 from buildish_site_pipeline.planning import evaluate_planning
 from buildish_site_pipeline.staging.coordinator import publish_stage
+from buildish_site_pipeline.staging.publication import validate_initial_stage_target
 
 from ..cli.contract import ApplicationExitCode, BuildInvocation, CommandResult
 from ..cli.reporting import render_text_report
@@ -34,6 +35,7 @@ from .stage_report import build_stage_run_report
 def run_build(invocation: BuildInvocation) -> CommandResult:
     """Execute one `build` command."""
 
+    validate_initial_stage_target(invocation.layout.stage_root)
     loaded_inputs = load_workspace_inputs(
         invocation.layout.workspace_root, invocation.layout.catalog_path, profile=invocation.profile
     )

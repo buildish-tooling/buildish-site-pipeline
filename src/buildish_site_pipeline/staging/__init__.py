@@ -18,6 +18,7 @@ from .coordinator import materialize_stage_tree, publish_stage
 from .publication import (
     StagePublicationResult,
     finalize_stage_publication,
+    validate_initial_stage_target,
     validate_visible_stage_target_path,
 )
 from .types import EffectiveBuildPlan
@@ -28,5 +29,6 @@ __all__ = [
     "finalize_stage_publication",
     "materialize_stage_tree",
     "publish_stage",
+    "validate_initial_stage_target",
     "validate_visible_stage_target_path",
 ]

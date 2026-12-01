@@ -23,6 +23,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
+from buildish_site_pipeline.commands.watch_events import _is_pipeline_owned_path, changed_watch_paths
+
 
 @contextmanager
 def _workspace(*, with_content_file: bool = False, topology: str = "default"):
@@ -836,9 +838,11 @@ class _FakeWatchEventStream:
         captured_watch_roots: list[tuple[Path, ...]] | None,
         on_prime: Callable[[], None] | None,
         on_replace: Callable[[tuple[Path, ...]], None] | None,
+        keep: Callable[[str], bool] = lambda path: True,
     ) -> None:
         self._responses = list(responses)
         self.watch_roots = watch_roots
+        self._keep = keep
         self._captured_watch_roots = captured_watch_roots
         self._on_prime = on_prime
         self._on_replace = on_replace
@@ -855,6 +859,11 @@ class _FakeWatchEventStream:
         if self._on_replace is not None:
             self._on_replace(watch_roots)
         return True
+
+    def changed_since(self, started_ns: int, *, listings_before, roots=()) -> tuple[Path, ...]:
+        return changed_watch_paths(
+            roots or self.watch_roots, started_ns, keep=self._keep, listings_before=listings_before
+        )
 
     def collect_dirty_paths(self, *, wait_for_first: bool):
         if not self._responses:
@@ -885,7 +894,7 @@ def _fake_watch_event_stream_factory(
         event_output: Path | None,
         stop_event,
     ):
-        del stage_root, work_root, report_output, event_output, stop_event
+        del stop_event
         if captured_watch_roots is not None:
             captured_watch_roots.append(watch_roots)
         yield _FakeWatchEventStream(
@@ -894,6 +903,13 @@ def _fake_watch_event_stream_factory(
             captured_watch_roots=captured_watch_roots,
             on_prime=on_prime,
             on_replace=on_replace,
+            keep=lambda path: not _is_pipeline_owned_path(
+                path=Path(path),
+                stage_root=stage_root,
+                work_root=work_root,
+                report_output=report_output,
+                event_output=event_output,
+            ),
         )
 
     return _factory

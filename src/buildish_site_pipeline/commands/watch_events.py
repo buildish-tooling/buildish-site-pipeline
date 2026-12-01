@@ -16,19 +16,25 @@
 
 from __future__ import annotations
 
+import os
+import stat
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from itertools import chain
 from pathlib import Path
 
 from watchfiles import Change, DefaultFilter, watch
 
+from buildish_site_pipeline.models.enums import ContextAction
+from buildish_site_pipeline.staging.ownership import source_root_for_context
 from buildish_site_pipeline.staging.types import EffectiveBuildPlan
 
 _WATCH_DEBOUNCE_MS = 250
 _WATCH_STEP_MS = 50
 _WATCH_RUST_TIMEOUT_MS = 250
+# Covers coarse file-system timestamps and the kernel's coarse clock.
+_CHANGE_TIME_MARGIN_NS = 2_000_000_000
 
 
 class _WatchEventStream:
@@ -82,6 +88,23 @@ class _WatchEventStream:
         self._watch_roots = watch_roots
         self._raw_events = self._open_raw_events(watch_roots)
         return self.prime()
+
+    def changed_since(
+        self,
+        started_ns: int,
+        *,
+        listings_before: Mapping[str, frozenset[str]],
+        roots: tuple[Path, ...] = (),
+    ) -> tuple[Path, ...]:
+        """Return paths under ``roots``, or else the watch roots, changed since
+        ``started_ns``; see ``changed_watch_paths``."""
+
+        return changed_watch_paths(
+            roots or self._watch_roots,
+            started_ns,
+            keep=lambda path: self._watch_filter(Change.modified, path),
+            listings_before=listings_before,
+        )
 
     def _open_raw_events(
         self, watch_roots: tuple[Path, ...]
@@ -215,6 +238,133 @@ def _build_plan_watch_roots(build_plan: EffectiveBuildPlan) -> tuple[Path, ...]:
                     if component.content_source is not None
                     else None,
                 )
+            ),
+        )
+        if candidate is not None
+    )
+
+
+def directory_listings(directories: Iterable[Path]) -> dict[str, frozenset[str]]:
+    """Return the entry names of each existing directory, keyed by its resolved path."""
+
+    listings: dict[str, frozenset[str]] = {}
+    for directory in directories:
+        resolved = directory.resolve(strict=False)
+        try:
+            listings[str(resolved)] = frozenset(entry.name for entry in resolved.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return listings
+
+
+def changed_watch_paths(
+    watch_roots: tuple[Path, ...],
+    started_ns: int,
+    *,
+    keep: Callable[[str], bool],
+    listings_before: Mapping[str, frozenset[str]],
+) -> tuple[Path, ...]:
+    """Return paths under ``watch_roots`` whose status changed since ``started_ns``.
+
+    This covers the time before a native watcher was registered. The change
+    time also moves when a file is renamed, when a directory gains or loses
+    entries, and when a write sets an older modification time. A watch root
+    that no longer exists counts as changed. ``keep`` filters paths as the
+    watcher does.
+
+    Directories that hold pipeline output change whenever the pipeline
+    writes, so ``listings_before`` holds their entries from ``started_ns``;
+    for them, entries added or removed since then count as changed instead.
+    """
+
+    threshold = started_ns - _CHANGE_TIME_MARGIN_NS
+    changed: list[Path] = []
+    pending: list[str] = []
+
+    def directory_changed(path: str) -> None:
+        listing_before = listings_before.get(path)
+        if listing_before is None:
+            changed.append(Path(path))
+            return
+        try:
+            listing_now = frozenset(entry.name for entry in Path(path).iterdir())
+        except FileNotFoundError:
+            changed.append(Path(path))
+            return
+        changed.extend(
+            Path(path, name)
+            for name in sorted(listing_before ^ listing_now)
+            if keep(str(Path(path, name)))
+        )
+
+    for root in watch_roots:
+        try:
+            root_status = os.lstat(root)
+        except FileNotFoundError:
+            changed.append(root)
+            continue
+        if not keep(str(root)):
+            continue
+        is_directory = stat.S_ISDIR(root_status.st_mode)
+        if _status_changed_since(root_status, threshold):
+            if is_directory:
+                directory_changed(str(root))
+            else:
+                changed.append(root)
+        if is_directory:
+            pending.append(str(root))
+    while pending:
+        try:
+            entries = list(os.scandir(pending.pop()))
+        except FileNotFoundError:
+            continue
+        for entry in entries:
+            is_directory = entry.is_dir(follow_symlinks=False)
+            # Unchanged files need no filtering; directories are filtered to prune them.
+            if is_directory and not keep(entry.path):
+                continue
+            try:
+                entry_changed = _status_changed_since(entry.stat(follow_symlinks=False), threshold)
+            except FileNotFoundError:
+                continue
+            if entry_changed:
+                if is_directory:
+                    directory_changed(entry.path)
+                elif keep(entry.path):
+                    changed.append(Path(entry.path))
+            if is_directory:
+                pending.append(entry.path)
+    return _coalesce_dirty_paths(changed) if changed else ()
+
+
+def _status_changed_since(status: os.stat_result, threshold_ns: int) -> bool:
+    return max(status.st_mtime_ns, status.st_ctime_ns) >= threshold_ns
+
+
+def _build_plan_input_roots(build_plan: EffectiveBuildPlan) -> tuple[Path, ...]:
+    """Collect the files and trees a build reads.
+
+    Narrower than ``_build_plan_watch_roots``, which watches whole component
+    checkouts: a build reads only their pages, assets, metadata and the
+    source trees of their documentation contexts.
+    """
+
+    return tuple(
+        candidate
+        for candidate in (
+            build_plan.site.site_pages_root,
+            build_plan.site.site_assets_root,
+            *(asset.source_path for asset in build_plan.site.vendor_assets),
+            *(
+                path
+                for component in build_plan.site.components
+                for path in (component.metadata_file, component.pages_root, component.assets_root)
+            ),
+            *(
+                source_root_for_context(root, context)
+                for context in build_plan.selected_versions
+                if context.action is ContextAction.DOCS
+                for root in (context.docs_root, context.assets_root)
             ),
         )
         if candidate is not None

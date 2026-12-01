@@ -20,7 +20,8 @@ import json
 import signal
 import shutil
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
@@ -110,9 +111,12 @@ from buildish_site_pipeline.source_roots import (
 from .stage_report import build_stage_run_report
 from .watch_events import (
     _WatchEventStream,
+    _build_plan_input_roots,
     _build_plan_watch_roots,
+    _coalesce_dirty_paths,
     _derive_watch_roots,
     _open_watch_event_stream,
+    directory_listings,
 )
 
 _WATCH_FAILURE_DIAGNOSTIC_CODE = "watchCycleFailure"
@@ -147,6 +151,8 @@ class WatchCycleOutcome:
     report: StageRunReportV1
     trusted_stage: TrustedStageState | None
     watch_roots: tuple[Path, ...]
+    # The files and trees the cycle read; empty when it did not build.
+    input_roots: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +301,19 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
             )
         trusted_stage = _load_trusted_stage(invocation.layout.stage_root)
         cycle_number = 1
+        # Directories holding pipeline output change with every cycle; list
+        # them before cycle 1 starts so the reconcile can compare entries.
+        output_parent_listings = directory_listings(
+            path.parent
+            for path in (
+                invocation.layout.stage_root,
+                invocation.layout.work_root,
+                invocation.report_request.output_path,
+                watch_event_request.output_path if watch_event_request is not None else None,
+            )
+            if path is not None
+        )
+        first_cycle_started_ns = time.time_ns()
         initial_watch_roots = _derive_watch_roots(
             site_root=invocation.layout.site_root,
             catalog_path=invocation.layout.catalog_path,
@@ -344,12 +363,15 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
                 return _watch_success_result(outcome.report)
 
             # The first result is provisional because watchfiles registration
-            # happens only when its generator is advanced. Re-run cycle 1 after
-            # the explicit prime handshake so startup edits cannot be lost.
+            # happens only when its generator is advanced. After the explicit
+            # prime handshake, reconcile what changed since cycle 1 started so
+            # startup edits cannot be lost.
             outcome = _reconcile_initial_watch_cycle(
                 invocation=invocation,
                 outcome=outcome,
                 event_stream=event_stream,
+                first_cycle_started_ns=first_cycle_started_ns,
+                output_parent_listings=output_parent_listings,
             )
             _emit_watch_cycle(
                 invocation=invocation,
@@ -437,16 +459,29 @@ def _reconcile_initial_watch_cycle(
     invocation: WatchInvocation,
     outcome: WatchCycleOutcome,
     event_stream: _WatchEventStream,
+    first_cycle_started_ns: int,
+    output_parent_listings: Mapping[str, frozenset[str]],
 ) -> WatchCycleOutcome:
-    """Re-scan after watcher registration and stabilize its initial roots."""
+    """Re-run cycle 1 for inputs changed before watcher registration and stabilize its roots.
 
+    Cycle 1 stands when no watched path changed since it started. Otherwise
+    the re-run rebuilds only what the changed paths affect.
+    """
+
+    dirty_paths = event_stream.changed_since(
+        first_cycle_started_ns,
+        listings_before=output_parent_listings,
+        roots=outcome.input_roots,
+    )
+    if not dirty_paths:
+        return outcome
     while True:
         outcome = _run_watch_cycle(
             invocation=invocation,
             cycle_number=1,
             trusted_stage=outcome.trusted_stage,
             prior_watch_roots=outcome.watch_roots,
-            dirty_paths=(),
+            dirty_paths=dirty_paths,
         )
         if not outcome.report.summary.stage_usable:
             raise StageIntegrityError(
@@ -456,6 +491,8 @@ def _reconcile_initial_watch_cycle(
             return outcome
         if not event_stream.replace_watch_roots(outcome.watch_roots):
             return outcome
+        # Changes under the new roots before their registration are unknown.
+        dirty_paths = ()
 
 
 def _reconcile_changed_watch_roots(
@@ -720,6 +757,18 @@ def _run_watch_cycle(
         ),
         trusted_stage=next_trusted_stage,
         watch_roots=watch_roots,
+        input_roots=_coalesce_dirty_paths(
+            (
+                loaded_inputs.catalog_path,
+                *(
+                    (loaded_inputs.provider_snapshot_path,)
+                    if loaded_inputs.provider_snapshot_path is not None
+                    else ()
+                ),
+                *_snapshot_watch_roots(loaded_inputs.provider_snapshot_paths, invocation.layout.workspace_root),
+                *_build_plan_input_roots(evaluation.build_plan),
+            )
+        ),
     )
 
 

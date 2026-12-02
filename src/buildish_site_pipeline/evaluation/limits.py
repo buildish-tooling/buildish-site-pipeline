@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from buildish_site_pipeline.models.enums import DiagnosticSeverity
@@ -129,7 +130,7 @@ def _count_watch_entries(
     if planning.watch_plan is None:
         raise ValueError("Watch-entry counting requires one watch plan")
     total = 0
-    seen_dirs: set[Path] = set()
+    seen_dirs: set[str] = set()
     for root in planning.watch_plan.roots:
         remaining = None if limit is None else limit - total
         total += _count_entries_beneath(root, seen_dirs, limit=remaining)
@@ -140,23 +141,38 @@ def _count_watch_entries(
 
 def _count_entries_beneath(
     root: Path,
-    seen_dirs: set[Path],
+    seen_dirs: set[str],
     *,
     limit: int | None,
 ) -> int:
+    """Count the entries beneath ``root``, entering each real directory once.
+
+    Directories reached through symlinks are entered only when they resolve
+    within ``root``. Only symlinks are resolved; a plain subdirectory's real
+    path is its parent's real path joined with its name.
+    """
+
     count = 0
-    root_real = root.resolve(strict=False)
-    stack = [root]
+    root_real = os.path.realpath(root)
+    root_prefix = root_real.rstrip("/") + "/"
+    stack = [(str(root), root_real)]
     while stack:
-        directory = stack.pop()
-        directory_real = directory.resolve(strict=False)
+        directory, directory_real = stack.pop()
         if directory_real in seen_dirs:
             continue
         seen_dirs.add(directory_real)
-        for entry in directory.iterdir():
-            count += 1
-            if limit is not None and count > limit:
-                return count
-            if entry.is_dir() and entry.resolve(strict=False).is_relative_to(root_real):
-                stack.append(entry)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                count += 1
+                if limit is not None and count > limit:
+                    return count
+                if not entry.is_dir():
+                    continue
+                if entry.is_symlink():
+                    entry_real = os.path.realpath(entry.path)
+                    if entry_real != root_real and not entry_real.startswith(root_prefix):
+                        continue
+                else:
+                    entry_real = f"{directory_real.rstrip('/')}/{entry.name}"
+                stack.append((entry.path, entry_real))
     return count

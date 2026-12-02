@@ -206,38 +206,62 @@ class SummaryAndLimitsTests(unittest.TestCase):
         self.assertEqual(diagnostic.details["allowed"], 1)
 
     def test_count_watch_entries_stops_after_limit_plus_one(self) -> None:
+        from buildish_site_pipeline.evaluation import limits
+
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            first_entry = root / "first.md"
-            second_entry = root / "second.md"
-            first_entry.write_text("first\n", encoding="utf-8")
-            second_entry.write_text("second\n", encoding="utf-8")
-            original_iterdir = type(root).iterdir
-            yielded_entries: list[Path] = []
+            (root / "first.md").write_text("first\n", encoding="utf-8")
+            (root / "second.md").write_text("second\n", encoding="utf-8")
+            with limits.os.scandir(root) as scanned:
+                real_entries = sorted(scanned, key=lambda entry: entry.name)
+            yielded_entries: list[str] = []
 
-            def _iterdir(path: Path):
-                if path != root:
-                    return original_iterdir(path)
+            class _AdversarialScan:
+                def __enter__(self):
+                    return self
 
-                def _adversarial_entries():
-                    for entry in (first_entry, second_entry):
-                        yielded_entries.append(entry)
+                def __exit__(self, *exc_info):
+                    return False
+
+                def __iter__(self):
+                    for entry in real_entries:
+                        yielded_entries.append(entry.name)
                         yield entry
                     raise AssertionError("watch discovery continued after limit plus one")
 
-                return _adversarial_entries()
-
             planning = SimpleNamespace(watch_plan=SimpleNamespace(roots=(root,)))
-            with patch.object(
-                type(root),
-                "iterdir",
-                autospec=True,
-                side_effect=_iterdir,
-            ):
+            with patch.object(limits.os, "scandir", return_value=_AdversarialScan()):
                 counted = _count_watch_entries(planning, limit=1)
 
         self.assertEqual(counted, 2)
-        self.assertEqual(yielded_entries, [first_entry, second_entry])
+        self.assertEqual(yielded_entries, ["first.md", "second.md"])
+
+    def test_count_watch_entries_follows_only_symlinks_within_the_root(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            root = base / "root"
+            (root / "a/b").mkdir(parents=True)
+            (root / "c").mkdir()
+            (root / "a/f.md").write_text("x", encoding="utf-8")
+            (root / "a/b/g.md").write_text("x", encoding="utf-8")
+            (base / "outside/d").mkdir(parents=True)
+            (base / "outside/d/h.md").write_text("x", encoding="utf-8")
+            (root / "to_a").symlink_to(root / "a")
+            (root / "c/loop").symlink_to(root)
+            (root / "out").symlink_to(base / "outside")
+            (root / "broken").symlink_to(base / "missing")
+            (root / "a/flink.md").symlink_to(root / "a/f.md")
+            (base / "linked_root").symlink_to(root)
+
+            def count(*roots: Path) -> int:
+                return _count_watch_entries(SimpleNamespace(watch_plan=SimpleNamespace(roots=roots)))
+
+            # Entries of root, a, a/b and c; to_a and c/loop lead to directories
+            # already counted, and out leads outside the root.
+            self.assertEqual(count(root), 10)
+            self.assertEqual(count(base / "linked_root", root / "c"), 10)
+            self.assertEqual(count(root / "a", root), 10)
+            self.assertEqual(count(base / "outside", root), 12)
 
     def test_watch_entry_limit_accepts_exact_limit_and_measures_one_over(self) -> None:
         with TemporaryDirectory() as temp_dir:

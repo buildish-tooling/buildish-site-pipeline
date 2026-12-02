@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -241,6 +242,20 @@ class RememberedRootScan:
     pages: tuple[InventoryPage, ...]
     diagnostics: tuple[PipelineDiagnosticEntry, ...]
     records: tuple[tuple[PageScanRecord, str | None], ...]
+    # Each page by its resolved path, in scan order; ``None`` when the scan
+    # met a symlink or failed to list a directory, so the root's pages are
+    # not determined by their own paths alone.
+    entries: Mapping[str, RememberedRootPage] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedRootPage:
+    """One page of a root scan, with its scan record and cache key, if it
+    was read, and the diagnostics scanning it reported."""
+
+    page: InventoryPage
+    record: tuple[PageScanRecord, str | None] | None
+    diagnostics: tuple[PipelineDiagnosticEntry, ...]
 
 
 @dataclass(slots=True)

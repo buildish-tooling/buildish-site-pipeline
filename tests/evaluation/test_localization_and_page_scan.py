@@ -435,15 +435,60 @@ class LocalizationAndPageScanTests(unittest.TestCase):
             self.assertEqual(sorted(walked), ["candidate", "development"])
             self.assertEqual(first, (("a.md", "b.md"), ("page-front-matter-invalid",)))
 
-            # Only the root with a reported change is walked; the other's
-            # pages and diagnostics are reused.
+            def fresh_scan() -> tuple[tuple[str, ...], tuple[str, ...]]:
+                collector = DiagnosticCollector()
+                scanned = validate_page_scan(planning, collector)
+                return (
+                    tuple(page.relative_path for page in scanned.pages),
+                    tuple(entry.code for entry in collector.build()),
+                )
+
+            # A root whose reported changes are files scans just those files;
+            # no root is walked, and the result equals a walk's.
             (development / "c.md").write_text("c\n", encoding="utf-8")
             memo.observe_changes((base,), (development / "c.md",))
             self.assertEqual(scan(), (("a.md", "c.md", "b.md"), ("page-front-matter-invalid",)))
+            self.assertEqual(walked, [])
+            (development / "a.md").write_text("---\n- not a mapping\n---\n", encoding="utf-8")
+            (development / "c.md").unlink()
+            (development / "image.png").write_bytes(b"png")
+            memo.observe_changes(
+                (base,), (development / "a.md", development / "c.md", development / "image.png")
+            )
+            self.assertEqual(scan(), fresh_scan())
+            self.assertEqual(scan()[1], ("page-front-matter-invalid", "page-front-matter-invalid"))
+            self.assertEqual(walked, [])
+            (development / "a.md").write_text("[a](../b/)\n", encoding="utf-8")
+            memo.observe_changes((base,), (development / "a.md",))
+            self.assertEqual(scan(), (("a.md", "b.md"), ("page-front-matter-invalid",)))
+            self.assertEqual(walked, [])
+
+            # A directory, a removed directory of pages, or a symlink is walked.
+            (development / "nested").mkdir()
+            (development / "nested" / "d.md").write_text("d\n", encoding="utf-8")
+            memo.observe_changes((base,), (development / "nested",))
+            self.assertEqual(scan(), fresh_scan())
+            self.assertEqual(walked, ["development"])
+            (development / "nested" / "d.md").unlink()
+            (development / "nested").rmdir()
+            memo.observe_changes((base,), (development / "nested",))
+            self.assertEqual(scan(), fresh_scan())
+            self.assertEqual(walked, ["development"])
+            (development / "e.md").symlink_to(development / "a.md")
+            memo.observe_changes((base,), (development / "e.md",))
+            self.assertEqual(scan(), fresh_scan())
+            self.assertEqual(walked, ["development"])
+            # A root whose walk met a symlink is walked for any change.
+            memo.observe_changes((base,), (development / "a.md",))
+            scan()
+            self.assertEqual(walked, ["development"])
+            (development / "e.md").unlink()
+            memo.observe_changes((base,), (development / "e.md",))
+            scan()
             self.assertEqual(walked, ["development"])
 
             memo.observe_changes((base,), ())
-            self.assertEqual(scan(), (("a.md", "c.md", "b.md"), ("page-front-matter-invalid",)))
+            self.assertEqual(scan(), (("a.md", "b.md"), ("page-front-matter-invalid",)))
             self.assertEqual(walked, [])
 
             # A change of an ancestor directory touches every root below it.

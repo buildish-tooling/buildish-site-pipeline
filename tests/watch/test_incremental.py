@@ -372,7 +372,7 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(cycle_trees, [])
         self.assertIsNone(watch._trees_to_remove)  # noqa: SLF001
 
-    def test_edit_cycles_walk_only_page_roots_with_reported_changes(self) -> None:
+    def test_edit_cycles_scan_only_reported_page_files(self) -> None:
         from buildish_site_pipeline.evaluation import page_scan
 
         walked_per_scan: list[list[Path]] = []
@@ -381,11 +381,19 @@ class WatchIncrementalTests(unittest.TestCase):
 
         def _recording_validate(*args, **kwargs):
             walked_per_scan.append([])
+            scanned_per_scan.append([])
             return original_validate(*args, **kwargs)
 
         def _recording_walk(**kwargs):
             walked_per_scan[-1].append(kwargs["context"].root)
             return original_walk(**kwargs)
+
+        scanned_per_scan: list[list[Path]] = []
+        original_scan_file = page_scan._scan_page_file  # noqa: SLF001
+
+        def _recording_scan_file(**kwargs):
+            scanned_per_scan[-1].append(kwargs["entry"])
+            return original_scan_file(**kwargs)
 
         with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
             watched_file = workspace_root / "components/operator/docs/index.md"
@@ -401,6 +409,7 @@ class WatchIncrementalTests(unittest.TestCase):
 
             with (
                 unittest.mock.patch.object(page_scan, "_scan_page_root", side_effect=_recording_walk),
+                unittest.mock.patch.object(page_scan, "_scan_page_file", side_effect=_recording_scan_file),
                 unittest.mock.patch.object(phases, "validate_page_scan", side_effect=_recording_validate),
             ):
                 watch_snapshot = _run_watch_then_snapshot(
@@ -413,13 +422,14 @@ class WatchIncrementalTests(unittest.TestCase):
                     ],
                 )
             build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
-            edited_root = watched_file.parent.resolve()
+            edited_file = watched_file.resolve()
 
         self.assertEqual(build_exit_code, 0)
         self.assertEqual(watch_snapshot, build_snapshot)
         self.assertGreater(len(walked_per_scan[0]), 1)
-        for walked in walked_per_scan[-2:]:
-            self.assertEqual([root.resolve() for root in walked], [edited_root])
+        self.assertEqual(walked_per_scan[-2:], [[], []])
+        for scanned in scanned_per_scan[-2:]:
+            self.assertEqual([path.resolve() for path in scanned], [edited_file])
 
     def test_watch_freezes_the_heap_between_cycles_and_unfreezes_on_return(self) -> None:
         import gc

@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 from dataclasses import replace
 
 from buildish_site_pipeline.build_cache import SITE_PARTITION, BuildCache
 from buildish_site_pipeline.content_scope import context_exclusions
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from buildish_site_pipeline.models.enums import (
     MaterializationInputKind,
     MaterializationStatus,
 )
+from buildish_site_pipeline.models.emitted.planning_stage_contract import PipelineDiagnosticEntry
 from buildish_site_pipeline.page_support import is_supported_page_path
 from buildish_site_pipeline.planning.types import (
     LocalInputIdentity,
@@ -56,6 +58,7 @@ from .types import (
     PageInventory,
     ReleaseNotesInventory,
     RememberedPageScan,
+    RememberedRootPage,
     RememberedRootScan,
     ValidatedReleaseNotes,
 )
@@ -102,8 +105,9 @@ def validate_page_scan(
     scan in this process reuses that scan's record instead of being read.
     When the memo knows every change since its last scan, a page root that
     no change touched reuses that scan's result without being walked; see
-    ``_reusable_root_scan``. Otherwise, and at least every
-    ``_FULL_SCAN_INTERVAL_NS``, every root is walked.
+    ``_reusable_root_scan``. A root that changes touched only in files
+    scans just those files; see ``_updated_root_scan``. Otherwise, and at
+    least every ``_FULL_SCAN_INTERVAL_NS``, every root is walked.
     """
 
     cache = build_cache if build_cache is not None else BuildCache.disabled()
@@ -129,9 +133,21 @@ def validate_page_scan(
             pages.extend(reused.pages)
             root_scans[root_key] = reused
             continue
+        max_pages = stop_after - len(pages)
+        updated = (
+            _updated_root_scan(
+                context, memo, root_key, collector=collector, cache=cache, max_pages=max_pages
+            )
+            if memo is not None and not full_scan
+            else None
+        )
+        if updated is not None:
+            pages.extend(updated.pages)
+            root_scans[root_key] = updated
+            continue
         mark = collector.mark()
         records: list[tuple[PageScanRecord, str | None]] = []
-        max_pages = stop_after - len(pages)
+        entries = _ScannedEntries()
         root_pages = _scan_page_root(
             context=context,
             collector=collector,
@@ -139,13 +155,18 @@ def validate_page_scan(
             cache=cache,
             remembered=memo.page_scans if memo is not None else None,
             records=records,
+            scanned=entries,
         )
         pages.extend(root_pages)
         if len(pages) >= stop_after:
             complete = False
             break
         root_scans[root_key] = RememberedRootScan(
-            context, tuple(root_pages), collector.added_since(mark), tuple(records)
+            context,
+            tuple(root_pages),
+            collector.added_since(mark),
+            tuple(records),
+            entries.pages if entries.complete else None,
         )
     if memo is not None:
         memo.root_scans = root_scans
@@ -279,6 +300,112 @@ def _page_root_contexts(planning: PlanningEvaluation) -> tuple[_PageRootContext,
     return tuple(replace(context, excluded_files=excluded_files) for context in contexts)
 
 
+@dataclass(slots=True)
+class _ScannedEntries:
+    """A root walk's pages by resolved path, and whether they are all of its
+    pages determined by their own paths: no symlink and no listing failure."""
+
+    pages: dict[str, RememberedRootPage] = field(default_factory=dict)
+    complete: bool = True
+
+
+def _updated_root_scan(
+    context: _PageRootContext,
+    memo: EvaluationMemo,
+    root_key: str,
+    *,
+    collector: DiagnosticCollector,
+    cache: BuildCache,
+    max_pages: int,
+) -> RememberedRootScan | None:
+    """Return a root's last scan updated for the reported changes within it.
+
+    Each changed path within the root must be a regular file, or gone and
+    not a directory of the last scan's pages; it is scanned again, dropped,
+    or ignored as the walk would. Any other change, or a root whose last
+    scan met a symlink, means the root is walked instead. Diagnostics of
+    the pages kept are replayed.
+    """
+
+    prior = memo.root_scans.get(root_key)
+    if prior is None or prior.entries is None or prior.context != context:
+        return None
+    root_real = os.path.realpath(context.root)
+    if not any(_is_contained(root_real, watched) for watched in memo.watched_roots):
+        return None
+    excluded = {Path(item).as_posix() for item in context.exclusions}
+    if "." in excluded:
+        return None
+    excluded_files = {str(path) for path in context.excluded_files}
+    prefix = root_real if root_real.endswith("/") else root_real + "/"
+    rescanned: dict[str, str] = {}
+    removed: set[str] = set()
+    for changed in memo.changed_paths:
+        if _is_contained(root_real, changed):
+            return None
+        if not changed.startswith(prefix):
+            continue
+        relative_path = changed[len(prefix):]
+        parts = relative_path.split("/")
+        if changed in excluded_files or any(
+            "/".join(parts[: index + 1]) in excluded for index in range(len(parts))
+        ):
+            continue
+        try:
+            status = os.lstat(changed)
+        except FileNotFoundError:
+            below = changed + "/"
+            if any(path.startswith(below) for path in prior.entries):
+                return None
+            removed.add(changed)
+            continue
+        except OSError:
+            return None
+        if not stat.S_ISREG(status.st_mode):
+            return None
+        if is_supported_page_path(Path(changed)):
+            rescanned[changed] = relative_path
+        else:
+            removed.add(changed)
+    if not rescanned and not removed:
+        return prior
+    if len(prior.entries.keys() - removed | rescanned.keys()) >= max_pages:
+        return None
+
+    partition = context.component_slug or SITE_PARTITION
+    entries: dict[str, RememberedRootPage] = {}
+    diagnostics: list[PipelineDiagnosticEntry] = []
+    for path, entry in prior.entries.items():
+        if path in removed or path in rescanned:
+            continue
+        collector.extend(entry.diagnostics)
+        if entry.record is not None:
+            reuse_scan_record(entry.record[0], key=entry.record[1], cache=cache, partition=partition)
+        entries[path] = entry
+    for path, relative_path in sorted(rescanned.items(), key=lambda item: item[1]):
+        mark = collector.mark()
+        records: list[tuple[PageScanRecord, str | None]] = []
+        page = _scan_page_file(
+            entry=context.root / relative_path,
+            relative_path=relative_path,
+            context=context,
+            collector=collector,
+            cache=cache,
+            remembered=memo.page_scans,
+            records=records,
+        )
+        entries[path] = RememberedRootPage(page, records[0] if records else None, collector.added_since(mark))
+    for entry in entries.values():
+        diagnostics.extend(entry.diagnostics)
+    return RememberedRootScan(
+        context,
+        tuple(_ordered_pages([entry.page for entry in entries.values()])),
+        tuple(diagnostics),
+        tuple(entry.record for entry in entries.values() if entry.record is not None),
+        entries,
+    )
+
+
 def _scan_page_root(
     *,
     context: _PageRootContext,
@@ -287,6 +414,7 @@ def _scan_page_root(
     cache: BuildCache,
     remembered: dict[str, RememberedPageScan] | None = None,
     records: list[tuple[PageScanRecord, str | None]] | None = None,
+    scanned: _ScannedEntries | None = None,
 ) -> list[InventoryPage]:
     if max_pages <= 0:
         return []
@@ -321,6 +449,8 @@ def _scan_page_root(
                         relative_path = relative_dir + entry.name
                         # Only a symlink resolves elsewhere than below its resolved directory.
                         is_link = entry.is_symlink()
+                        if is_link and scanned is not None:
+                            scanned.complete = False
                         entry_real = (
                             os.path.realpath(entry.path)
                             if is_link
@@ -349,6 +479,8 @@ def _scan_page_root(
                                 continue
                             stack.append((entry.path, relative_path + "/", entry_real))
                             continue
+                        mark = collector.mark()
+                        record_count = len(records) if records is not None else 0
                         if remembered is not None and (
                             page := _remembered_page(
                                 entry=entry,
@@ -362,28 +494,46 @@ def _scan_page_root(
                             )
                         ) is not None:
                             pages.append(page)
+                            _add_scanned_entry(scanned, entry_real, page, collector, mark, records, record_count)
                             if len(pages) >= max_pages:
                                 return _ordered_pages(pages)
                             continue
                         entry_path = Path(entry.path)
                         if not is_supported_page_path(entry_path):
                             continue
-                        pages.append(
-                            _scan_page_file(
-                                entry=entry_path,
-                                relative_path=relative_path,
-                                context=context,
-                                collector=collector,
-                                cache=cache,
-                                remembered=remembered,
-                                records=records,
-                            )
+                        page = _scan_page_file(
+                            entry=entry_path,
+                            relative_path=relative_path,
+                            context=context,
+                            collector=collector,
+                            cache=cache,
+                            remembered=remembered,
+                            records=records,
                         )
+                        pages.append(page)
+                        _add_scanned_entry(scanned, entry_real, page, collector, mark, records, record_count)
                         if len(pages) >= max_pages:
                             return _ordered_pages(pages)
         except OSError as exc:
+            if scanned is not None:
+                scanned.complete = False
             _add_scan_failure(context=context, collector=collector, reason=str(exc))
     return _ordered_pages(pages)
+
+
+def _add_scanned_entry(
+    entries: _ScannedEntries | None,
+    path: str,
+    page: InventoryPage,
+    collector: DiagnosticCollector,
+    mark: int,
+    records: list[tuple[PageScanRecord, str | None]] | None,
+    record_count: int,
+) -> None:
+    if entries is None:
+        return
+    record = records[record_count] if records is not None and len(records) > record_count else None
+    entries.pages[path] = RememberedRootPage(page, record, collector.added_since(mark))
 
 
 def _remembered_page(

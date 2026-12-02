@@ -389,12 +389,14 @@ def _build_plan_input_roots(build_plan: EffectiveBuildPlan) -> tuple[Path, ...]:
 def _coalesce_dirty_paths(paths: tuple[Path, ...] | list[Path]) -> tuple[Path, ...]:
     """Deduplicate noisy changed-path bursts into the smallest ancestor set."""
 
-    # Resolved paths are absolute and normalized, so a path's ancestors are
-    # its prefixes up to each separator, and its depth is its separator count.
+    # Each path's directory is resolved, but not its own name: a symlink that
+    # changed is reported as itself rather than as its target. The paths are
+    # absolute and normalized, so a path's ancestors are its prefixes up to
+    # each separator, and its depth is its separator count.
     kept: set[str] = set()
     coalesced: list[Path] = []
     for path in sorted(
-        {os.path.realpath(candidate) for candidate in paths},
+        {_resolved_directory(candidate) for candidate in paths},
         key=lambda item: (0 if item == "/" else item.count("/"), item),
     ):
         if path in kept or "/" in kept or any(
@@ -404,6 +406,16 @@ def _coalesce_dirty_paths(paths: tuple[Path, ...] | list[Path]) -> tuple[Path, .
         kept.add(path)
         coalesced.append(Path(path))
     return tuple(coalesced)
+
+
+def _resolved_directory(path: Path) -> str:
+    """Return ``path`` absolute and normalized, with its directory resolved."""
+
+    normalized = os.path.normpath(Path(path).absolute())
+    directory, _, name = normalized.rpartition("/")
+    if not name:
+        return normalized
+    return f"{os.path.realpath(directory or '/').rstrip('/')}/{name}"
 
 
 def _pipeline_owned_prefixes(

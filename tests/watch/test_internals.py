@@ -215,6 +215,20 @@ class WatchInternalTests(unittest.TestCase):
                 },
             )
 
+    def test_coalesce_dirty_paths_resolves_directories_but_not_reported_names(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            (base / "real").mkdir()
+            (base / "real/target.md").write_text("x", encoding="utf-8")
+            (base / "alias").symlink_to(base / "real")
+            (base / "real/link.md").symlink_to(base / "real/target.md")
+
+            self.assertEqual(
+                _coalesce_dirty_paths((base / "alias/link.md", base / "real/./other.md")),
+                (base / "real/link.md", base / "real/other.md"),
+            )
+            self.assertEqual(_coalesce_dirty_paths((Path("/"), base / "real")), (Path("/"),))
+
     def test_coalesce_dirty_paths_keeps_siblings_sharing_a_name_prefix(self) -> None:
         repo_root = Path("/workspace")
 

@@ -1048,12 +1048,23 @@ def _unclaimed_seed_paths(trusted_stage: TrustedStageState) -> set[str]:
     unknown_paths: set[str] = set()
     for directory, directory_names, file_names in os.walk(stage_root):
         relative_directory = os.path.relpath(directory, stage_root)
-        for name in (*directory_names, *file_names):
-            stage_relative_path = (
-                name if relative_directory == "." else f"{relative_directory}/{name}"
-            )
+        prefix = "" if relative_directory == "." else f"{relative_directory}/"
+        for name in file_names:
+            if not _stage_path_is_claimed(prefix + name, claimed, claim_ancestors):
+                unknown_paths.add(prefix + name)
+        entered: list[str] = []
+        for name in directory_names:
+            stage_relative_path = prefix + name
             if not _stage_path_is_claimed(stage_relative_path, claimed, claim_ancestors):
                 unknown_paths.add(stage_relative_path)
+                entered.append(name)
+            elif stage_relative_path in claim_ancestors and not _stage_path_is_claimed_below(
+                stage_relative_path, claimed
+            ):
+                entered.append(name)
+            # Everything below a claim is claimed, so claimed directories are
+            # not entered.
+        directory_names[:] = entered
     return unknown_paths
 
 
@@ -1064,6 +1075,14 @@ def _stage_path_is_claimed(
         stage_relative_path in claimed
         or stage_relative_path in claim_ancestors
         or any(ancestor in claimed for ancestor in _stage_path_ancestors(stage_relative_path))
+    )
+
+
+def _stage_path_is_claimed_below(stage_relative_path: str, claimed: set[str]) -> bool:
+    """Whether the path is a claim or lies under one."""
+
+    return stage_relative_path in claimed or any(
+        ancestor in claimed for ancestor in _stage_path_ancestors(stage_relative_path)
     )
 
 

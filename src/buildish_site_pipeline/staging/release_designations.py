@@ -61,11 +61,7 @@ def build_release_designations(
         (item.component_slug, item.artifact_key, item.version): item
         for item in plan.context_dispositions
     }
-    pages = {
-        Path(page.stage_relative_path): (manifest.unit_id, page)
-        for manifest in manifests
-        for page in manifest.pages
-    }
+    pages = _PagesByStagePath(manifests)
     claims_by_producer: dict[str, list[DestinationClaim]] = {}
     for claim in claims:
         if claim.page:
@@ -131,11 +127,41 @@ def _target(
     )
 
 
+class _PagesByStagePath:
+    """Owned page contributions by stage path, for a few lookups per build.
+
+    Contributions are indexed by their stage path string. A lookup that
+    misses compares the paths as ``Path`` objects, which a differently
+    spelled contribution path would still equal.
+    """
+
+    def __init__(self, manifests: tuple[UnitContributionManifestWire, ...]) -> None:
+        self._manifests = manifests
+        self._by_string = {
+            page.stage_relative_path: (manifest.unit_id, page)
+            for manifest in manifests
+            for page in manifest.pages
+        }
+        self._by_path: dict[Path, tuple[str, StagedPageContributionWire]] | None = None
+
+    def get(self, stage_path: Path) -> tuple[str, StagedPageContributionWire] | None:
+        owned = self._by_string.get(stage_path.as_posix())
+        if owned is not None:
+            return owned
+        if self._by_path is None:
+            self._by_path = {
+                Path(page.stage_relative_path): (manifest.unit_id, page)
+                for manifest in self._manifests
+                for page in manifest.pages
+            }
+        return self._by_path.get(stage_path)
+
+
 def _availability(
     component: ResolvedComponentConfig,
     context: SelectedVersionContext,
     claims_by_producer: dict[str, list[DestinationClaim]],
-    pages: dict[Path, tuple[str, StagedPageContributionWire]],
+    pages: _PagesByStagePath,
     redirects: list[RedirectAggregateEntry],
     reason: str | None,
 ) -> (

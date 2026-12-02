@@ -42,6 +42,7 @@ from buildish_site_pipeline.cli.contract import (
 )
 from buildish_site_pipeline.cli.errors import InvocationError, StageIntegrityError
 from buildish_site_pipeline.commands.watch import (
+    _unclaimed_seed_paths,
     TrustedStageState,
     _WatchIo,
     _dirty_component_unit_id,
@@ -177,6 +178,50 @@ class WatchInternalTests(unittest.TestCase):
                 trusted_stage = _load_trusted_stage(stage_root)
 
         self.assertIsNone(trusted_stage)
+
+    def test_unclaimed_seed_paths_lists_paths_outside_and_beside_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            stage_root = Path(temporary)
+            for relative_path in (
+                "manifest.json",
+                "content/spark/docs/page.md",
+                "content/spark/docs/nested/deep.md",
+                "content/spark/stray.md",
+                "content/other/stray/inner.md",
+                "data/components.json",
+                "data/stray.json",
+                "stray.txt",
+            ):
+                (stage_root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+                (stage_root / relative_path).write_text("x", encoding="utf-8")
+            claims = tuple(
+                SimpleNamespace(stage_relative_path=Path(path))
+                for path in ("manifest.json", "content/spark/docs", "data/components.json")
+            )
+            trusted_stage = SimpleNamespace(
+                stage_root=stage_root,
+                incremental_state=SimpleNamespace(output_ownership=SimpleNamespace(claims=claims)),
+            )
+
+            self.assertEqual(
+                _unclaimed_seed_paths(trusted_stage),  # type: ignore[arg-type]
+                {
+                    "content/spark/stray.md",
+                    "content/other",
+                    "content/other/stray",
+                    "content/other/stray/inner.md",
+                    "data/stray.json",
+                    "stray.txt",
+                },
+            )
+
+    def test_coalesce_dirty_paths_keeps_siblings_sharing_a_name_prefix(self) -> None:
+        repo_root = Path("/workspace")
+
+        self.assertEqual(
+            _coalesce_dirty_paths((repo_root / "docs", repo_root / "docs-extra/page.md", repo_root / "docs/a.md")),
+            (repo_root / "docs", repo_root / "docs-extra/page.md"),
+        )
 
     def test_coalesce_dirty_paths_collapses_nested_bursts(self) -> None:
         repo_root = Path("/workspace")

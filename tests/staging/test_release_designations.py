@@ -37,7 +37,12 @@ from buildish_site_pipeline.staging.incremental_metadata import (
     PersistedUnitContributionsV1,
 )
 from buildish_site_pipeline.staging.release_designations import (
+    _PagesByStagePath,
     build_release_designations,
+)
+from buildish_site_pipeline.staging.worker_protocol import (
+    StagedPageContributionWire,
+    UnitContributionManifestWire,
 )
 from buildish_site_pipeline.staging.worker_entrypoint import execute_worker_spec
 from tests.planning.test_version_ownership import planning
@@ -626,3 +631,27 @@ class ReleaseDesignationTests(unittest.TestCase):
         ):
             with self.subTest(mutation=mutation), self.assertRaises(ValidationError):
                 ReleaseDesignationTarget.model_validate(valid | mutation)
+
+    def test_pages_by_stage_path_matches_strings_and_other_spellings(self) -> None:
+        def page(stage_relative_path: str) -> StagedPageContributionWire:
+            return StagedPageContributionWire(
+                stage_relative_path=stage_relative_path,
+                component_slug="spark",
+                section="docs",
+                page_kind="docs-page",
+                public_path="/spark/",
+                component_path="/spark/",
+                origin_key="docs",
+            )
+
+        plain, spelled = page("content/spark/a.md"), page("content/./spark/b.md")
+        pages = _PagesByStagePath(
+            (
+                UnitContributionManifestWire(unit_id="component:spark", pages=(plain,)),
+                UnitContributionManifestWire(unit_id="component:other", pages=(spelled,)),
+            )
+        )
+
+        self.assertEqual(pages.get(Path("content/spark/a.md")), ("component:spark", plain))
+        self.assertEqual(pages.get(Path("content/spark/b.md")), ("component:other", spelled))
+        self.assertIsNone(pages.get(Path("content/spark/c.md")))

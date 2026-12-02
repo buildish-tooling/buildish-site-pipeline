@@ -389,16 +389,20 @@ def _build_plan_input_roots(build_plan: EffectiveBuildPlan) -> tuple[Path, ...]:
 def _coalesce_dirty_paths(paths: tuple[Path, ...] | list[Path]) -> tuple[Path, ...]:
     """Deduplicate noisy changed-path bursts into the smallest ancestor set."""
 
+    # Resolved paths are absolute and normalized, so a path's ancestors are
+    # its prefixes up to each separator, and its depth is its separator count.
+    kept: set[str] = set()
     coalesced: list[Path] = []
     for path in sorted(
-        {candidate.resolve(strict=False) for candidate in paths},
-        key=lambda item: (len(item.parts), str(item)),
+        {os.path.realpath(candidate) for candidate in paths},
+        key=lambda item: (0 if item == "/" else item.count("/"), item),
     ):
-        if any(
-            path == existing or path.is_relative_to(existing) for existing in coalesced
+        if path in kept or "/" in kept or any(
+            path[:index] in kept for index in range(1, len(path)) if path[index] == "/"
         ):
             continue
-        coalesced.append(path)
+        kept.add(path)
+        coalesced.append(Path(path))
     return tuple(coalesced)
 
 

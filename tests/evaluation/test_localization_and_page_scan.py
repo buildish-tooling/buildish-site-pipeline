@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+import os
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -24,6 +26,7 @@ from unittest import mock
 
 from buildish_site_pipeline.evaluation.collector import DiagnosticCollector
 from buildish_site_pipeline.evaluation.localization import validate_localization
+from buildish_site_pipeline.evaluation import page_scan
 from buildish_site_pipeline.evaluation.page_scan import validate_page_scan
 from buildish_site_pipeline.evaluation.types import (
     ExtractedLinkReference,
@@ -314,14 +317,14 @@ class LocalizationAndPageScanTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             docs_root = Path(temp_dir) / "docs"
             docs_root.mkdir()
-            original_iterdir = type(docs_root).iterdir
+            original_scandir = os.scandir
 
-            def _iterdir(path: Path):
-                if path == docs_root:
+            def _scandir(path):
+                if Path(path) == docs_root:
                     raise OSError("permission denied")
-                return original_iterdir(path)
+                return original_scandir(path)
 
-            with mock.patch.object(type(docs_root), "iterdir", autospec=True, side_effect=_iterdir):
+            with mock.patch.object(page_scan.os, "scandir", side_effect=_scandir):
                 scanned = validate_page_scan(
                     self._planning(self._local_input(docs_root)),
                     collector,
@@ -375,32 +378,32 @@ class LocalizationAndPageScanTests(unittest.TestCase):
             second_page = docs_root / "second.md"
             first_page.write_text("first\n", encoding="utf-8")
             second_page.write_text("second\n", encoding="utf-8")
-            original_iterdir = type(docs_root).iterdir
+            original_scandir = os.scandir
+            with original_scandir(docs_root) as scanned_entries:
+                entries_by_name = {entry.name: entry for entry in scanned_entries}
             yielded_entries: list[Path] = []
 
-            def _iterdir(path: Path):
-                if path != docs_root:
-                    return original_iterdir(path)
+            @contextmanager
+            def _scandir(path):
+                if Path(path) != docs_root:
+                    with original_scandir(path) as entries:
+                        yield entries
+                    return
 
                 def _adversarial_entries():
-                    for entry in (first_page, second_page):
-                        yielded_entries.append(entry)
-                        yield entry
+                    for page in (first_page, second_page):
+                        yielded_entries.append(page)
+                        yield entries_by_name[page.name]
                     raise AssertionError("page discovery continued after limit plus one")
 
-                return _adversarial_entries()
+                yield _adversarial_entries()
 
             with (
                 mock.patch(
                     "buildish_site_pipeline.evaluation.limits._CONTENT_INDEX_LIMIT",
                     1,
                 ),
-                mock.patch.object(
-                    type(docs_root),
-                    "iterdir",
-                    autospec=True,
-                    side_effect=_iterdir,
-                ),
+                mock.patch.object(page_scan.os, "scandir", side_effect=_scandir),
             ):
                 scanned = validate_page_scan(
                     self._planning(self._local_input(docs_root)),

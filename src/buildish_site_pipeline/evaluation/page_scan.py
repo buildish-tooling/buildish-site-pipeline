@@ -16,10 +16,11 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 from buildish_site_pipeline.build_cache import SITE_PARTITION, BuildCache
-from buildish_site_pipeline.content_scope import context_exclusions, excluded_relative_path
+from buildish_site_pipeline.content_scope import context_exclusions
 
 from dataclasses import dataclass
 from itertools import islice
@@ -211,69 +212,86 @@ def _scan_page_root(
 ) -> list[InventoryPage]:
     if max_pages <= 0:
         return []
-    root_real = context.root.resolve(strict=False)
+    root_real = str(context.root.resolve(strict=False))
+    excluded = {Path(item).as_posix() for item in context.exclusions}
+    excluded_files = {str(path) for path in context.excluded_files}
     pages: list[InventoryPage] = []
-    seen_dirs: set[Path] = set()
-    stack = [context.root]
+    seen_dirs: set[str] = set()
+    # Directory path, its root-relative prefix, and its resolved path.
+    stack = [(str(context.root), "", root_real)]
 
     while stack:
-        directory = stack.pop()
-        directory_real = directory.resolve(strict=False)
+        directory, relative_dir, directory_real = stack.pop()
         if directory_real in seen_dirs:
             continue
         seen_dirs.add(directory_real)
         try:
-            entries = iter(directory.iterdir())
-            while len(pages) < max_pages:
-                # Bound each batch by the remaining page budget so discovery
-                # never pre-enumerates entries beyond a decisive limit hit.
-                # The accepted inventory is normalized below after discovery.
-                batch = sorted(
-                    islice(entries, max_pages - len(pages)),
-                    key=lambda entry: entry.name,
-                )
-                if not batch:
-                    break
-                for entry in batch:
-                    if entry.resolve(strict=False) in context.excluded_files or excluded_relative_path(entry.relative_to(context.root), context.exclusions):
-                        continue
-                    entry_real = entry.resolve(strict=False)
-                    relative_path = entry.relative_to(context.root).as_posix()
-                    if not entry_real.is_relative_to(root_real):
-                        collector.add(
-                            severity=DiagnosticSeverity.ERROR,
-                            code=diagnostic_codes.PAGE_PATH_OUTSIDE_ROOT,
-                            message=(
-                                f"Scanned page path {relative_path} for {context.input_id} resolves outside the declared source root"
-                            ),
-                            component_slug=context.component_slug,
-                            artifact_key=context.artifact_key,
-                            details={"inputId": context.input_id, "path": relative_path},
-                        )
-                        continue
-                    if entry.is_dir():
-                        # Directory symlinks are aliases rather than authored
-                        # subtrees. Staging's Path.rglob traversal follows the
-                        # same rule; contained file symlinks remain accepted.
-                        if entry.is_symlink():
-                            continue
-                        stack.append(entry)
-                        continue
-                    if not is_supported_page_path(entry):
-                        continue
-                    pages.append(
-                        _scan_page_file(
-                            entry=entry,
-                            context=context,
-                            collector=collector,
-                            cache=cache,
-                        )
+            with os.scandir(directory) as entries:
+                while len(pages) < max_pages:
+                    # Bound each batch by the remaining page budget so discovery
+                    # never pre-enumerates entries beyond a decisive limit hit.
+                    # The accepted inventory is normalized below after discovery.
+                    batch = sorted(
+                        islice(entries, max_pages - len(pages)),
+                        key=lambda entry: entry.name,
                     )
-                    if len(pages) >= max_pages:
-                        return _ordered_pages(pages)
+                    if not batch:
+                        break
+                    for entry in batch:
+                        relative_path = relative_dir + entry.name
+                        # Only a symlink resolves elsewhere than below its resolved directory.
+                        is_link = entry.is_symlink()
+                        entry_real = (
+                            os.path.realpath(entry.path)
+                            if is_link
+                            else f"{directory_real.rstrip('/')}/{entry.name}"
+                        )
+                        # Excluded ancestors were not entered, so an exact match suffices.
+                        if entry_real in excluded_files or "." in excluded or relative_path in excluded:
+                            continue
+                        if is_link and not _is_contained(entry_real, root_real):
+                            collector.add(
+                                severity=DiagnosticSeverity.ERROR,
+                                code=diagnostic_codes.PAGE_PATH_OUTSIDE_ROOT,
+                                message=(
+                                    f"Scanned page path {relative_path} for {context.input_id} resolves outside the declared source root"
+                                ),
+                                component_slug=context.component_slug,
+                                artifact_key=context.artifact_key,
+                                details={"inputId": context.input_id, "path": relative_path},
+                            )
+                            continue
+                        if entry.is_dir():
+                            # Directory symlinks are aliases rather than authored
+                            # subtrees. Staging's Path.rglob traversal follows the
+                            # same rule; contained file symlinks remain accepted.
+                            if is_link:
+                                continue
+                            stack.append((entry.path, relative_path + "/", entry_real))
+                            continue
+                        entry_path = Path(entry.path)
+                        if not is_supported_page_path(entry_path):
+                            continue
+                        pages.append(
+                            _scan_page_file(
+                                entry=entry_path,
+                                relative_path=relative_path,
+                                context=context,
+                                collector=collector,
+                                cache=cache,
+                            )
+                        )
+                        if len(pages) >= max_pages:
+                            return _ordered_pages(pages)
         except OSError as exc:
             _add_scan_failure(context=context, collector=collector, reason=str(exc))
     return _ordered_pages(pages)
+
+
+def _is_contained(path: str, root: str) -> bool:
+    """``Path(path).is_relative_to(Path(root))`` for resolved absolute paths."""
+
+    return path == root or path.startswith(root if root.endswith("/") else root + "/")
 
 
 def _ordered_pages(pages: list[InventoryPage]) -> list[InventoryPage]:
@@ -284,9 +302,13 @@ def _ordered_pages(pages: list[InventoryPage]) -> list[InventoryPage]:
 
 
 def _scan_page_file(
-    *, entry: Path, context: _PageRootContext, collector: DiagnosticCollector, cache: BuildCache
+    *,
+    entry: Path,
+    relative_path: str,
+    context: _PageRootContext,
+    collector: DiagnosticCollector,
+    cache: BuildCache,
 ) -> InventoryPage:
-    relative_path = entry.relative_to(context.root).as_posix()
     try:
         text = entry.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:

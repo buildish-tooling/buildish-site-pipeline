@@ -113,16 +113,26 @@ class StagedLinksTests(unittest.TestCase):
         guide = self._page("guide.md", "[Index](../)")
         memo = EvaluationMemo()
         checked_pages: list[str] = []
+        routed_pages: list[str] = []
         original = staged_links._missing_link_findings  # noqa: SLF001
+        original_route = staged_links._page_public_path  # noqa: SLF001
+
+        def recording_route(page, *, mode):
+            routed_pages.append(page.relative_path)
+            return original_route(page, mode=mode)
 
         def recording(**kwargs):
             checked_pages.append(kwargs["page"].relative_path)
             return original(**kwargs)
 
-        def check(*pages: InventoryPage) -> list[str]:
+        def check(*pages: InventoryPage, planning=planning) -> list[str]:
             checked_pages.clear()
+            routed_pages.clear()
             collector = DiagnosticCollector()
-            with patch.object(staged_links, "_missing_link_findings", side_effect=recording):
+            with (
+                patch.object(staged_links, "_missing_link_findings", side_effect=recording),
+                patch.object(staged_links, "_page_public_path", side_effect=recording_route),
+            ):
                 validate_staged_links(
                     planning=planning,
                     page_inventory=PageInventory(pages=pages),
@@ -135,15 +145,25 @@ class StagedLinksTests(unittest.TestCase):
         self.assertEqual(sorted(checked_pages), ["guide.md", "index.md"])
         self.assertEqual(check(index, guide), ["/missing"])
         self.assertEqual(checked_pages, [])
+        self.assertEqual(routed_pages, [])
 
         # Changed links are checked again; equal but new link objects count as changed.
         edited = self._page("index.md", "[Guide](guide/) [Gone](gone/)")
         self.assertEqual(check(edited, guide), ["/gone"])
         self.assertEqual(checked_pages, ["index.md"])
 
-        # A changed route set checks every page again.
+        # A changed route set checks every page again, reusing unchanged routes.
         self.assertEqual(check(edited, guide, self._page("gone.md", "")), [])
         self.assertEqual(sorted(checked_pages), ["guide.md", "index.md"])
+        self.assertEqual(routed_pages, ["gone.md"])
+
+        # A page whose base moved gets a new route; a new mode recomputes all.
+        moved = self._page("guide.md", "[Index](../)", base_public_path="/docs/")
+        check(edited, moved, self._page("gone.md", ""))
+        self.assertEqual(routed_pages, ["guide.md"])
+        file_html = self._planning(mode=LinkCheckMode.FILE_HTML, check_root_absolute=False)
+        check(edited, moved, self._page("gone.md", ""), planning=file_html)
+        self.assertEqual(sorted(routed_pages), ["gone.md", "guide.md", "index.md"])
 
     def test_file_html_mode_resolves_html_links(self) -> None:
         collector = DiagnosticCollector()

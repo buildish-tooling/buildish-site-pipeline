@@ -183,16 +183,28 @@ class EvaluationMemo:
 
 @dataclass(slots=True)
 class RememberedLinkChecks:
-    """Missing-link findings per page for one set of known routes and settings."""
+    """Page routes and missing-link findings from the last link check."""
 
     known_paths: frozenset[str]
     settings: tuple[object, ...]
-    # By page input id and relative path: the page's links, its resolution
-    # base, and each finding's deduplication key and diagnostic fields.
-    pages: dict[
-        tuple[str, str],
-        tuple[tuple[ExtractedLinkReference, ...], str, tuple[tuple[tuple[str, int, str, str], dict[str, object]], ...]],
-    ] = field(default_factory=dict)
+    mode: object
+    # By page input id and relative path.
+    pages: dict[tuple[str, str], RememberedPageLinks] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedPageLinks:
+    """One page's route and resolution base, computed from its routed path and
+    base in one link check mode, and its links' findings for the known routes
+    and settings of that check."""
+
+    routed_relative_path: str
+    base_public_path: str
+    page_path: str
+    base_path: str
+    links: tuple[ExtractedLinkReference, ...]
+    # Each finding's deduplication key and diagnostic fields.
+    findings: tuple[tuple[tuple[str, int, str, str], dict[str, object]], ...]
 
 
 @dataclass(frozen=True, slots=True)

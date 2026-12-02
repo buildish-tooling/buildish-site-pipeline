@@ -40,6 +40,7 @@ from .types import (
     InventoryPage,
     PageInventory,
     RememberedLinkChecks,
+    RememberedPageLinks,
 )
 
 
@@ -60,7 +61,28 @@ def validate_staged_links(
     if policy is None or not policy.enabled:
         return
 
-    page_paths = [_page_public_path(page, mode=policy.mode) for page in page_inventory.pages]
+    previous = memo.link_checks if memo is not None else None
+    prior_pages = previous.pages if previous is not None and previous.mode is policy.mode else {}
+    # Each page's route and resolution base, reused while its routed path
+    # and base are unchanged.
+    priors: list[RememberedPageLinks | None] = []
+    page_paths: list[str] = []
+    base_paths: list[str] = []
+    for page in page_inventory.pages:
+        prior = prior_pages.get((page.input_id, page.relative_path))
+        if (
+            prior is not None
+            and prior.routed_relative_path == page.routed_relative_path
+            and prior.base_public_path == page.base_public_path
+        ):
+            page_path, base_path = prior.page_path, prior.base_path
+        else:
+            prior = None
+            page_path = _page_public_path(page, mode=policy.mode)
+            base_path = _resolution_base_path(page=page, mode=policy.mode, current_path=page_path)
+        priors.append(prior)
+        page_paths.append(page_path)
+        base_paths.append(base_path)
     known_paths = set(page_paths)
     components = {component.slug: component for component in planning.site.components}
     known_paths.update(
@@ -93,19 +115,21 @@ def validate_staged_links(
     )
     settings = (policy, omitted_roots, planning.profile)
     frozen_known_paths = frozenset(known_paths)
-    previous = memo.link_checks if memo is not None else None
-    if previous is not None and (previous.known_paths != frozen_known_paths or previous.settings != settings):
-        previous = None
-    remembered = RememberedLinkChecks(frozen_known_paths, settings) if memo is not None else None
+    findings_reusable = (
+        previous is not None
+        and previous.mode is policy.mode
+        and previous.known_paths == frozen_known_paths
+        and previous.settings == settings
+    )
+    remembered = RememberedLinkChecks(frozen_known_paths, settings, policy.mode) if memo is not None else None
     seen_occurrences: set[tuple[str, int, str, str]] = set()
-    for page, page_path in zip(page_inventory.pages, page_paths, strict=True):
-        if not page.extracted_links:
-            continue
-        base_path = _resolution_base_path(page=page, mode=policy.mode, current_path=page_path)
-        page_key = (page.input_id, page.relative_path)
-        prior = previous.pages.get(page_key) if previous is not None else None
-        if prior is not None and prior[0] is page.extracted_links and prior[1] == base_path:
-            findings = prior[2]
+    for page, page_path, base_path, prior in zip(
+        page_inventory.pages, page_paths, base_paths, priors, strict=True
+    ):
+        if findings_reusable and prior is not None and prior.links is page.extracted_links:
+            findings = prior.findings
+        elif not page.extracted_links:
+            findings = ()
         else:
             findings = _missing_link_findings(
                 page=page,
@@ -116,7 +140,18 @@ def validate_staged_links(
                 local_omission_roots=omitted_roots if planning.profile.value == "local" else (),
             )
         if remembered is not None:
-            remembered.pages[page_key] = (page.extracted_links, base_path, findings)
+            remembered.pages[(page.input_id, page.relative_path)] = (
+                prior
+                if prior is not None and prior.links is page.extracted_links and prior.findings is findings
+                else RememberedPageLinks(
+                    page.routed_relative_path,
+                    page.base_public_path,
+                    page_path,
+                    base_path,
+                    page.extracted_links,
+                    findings,
+                )
+            )
         for occurrence_key, fields in findings:
             if occurrence_key in seen_occurrences:
                 continue

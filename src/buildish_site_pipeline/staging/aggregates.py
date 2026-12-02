@@ -188,6 +188,8 @@ def finalize_pages_and_write_aggregates(
         owned_units=current_units,
         redirects=redirects,
         release_designations=release_designations,
+        previous_memo=previous_memo,
+        memo=memo,
     )
     manifest = StageManifestV1(
         schema_version=1,
@@ -307,6 +309,8 @@ def _write_aggregate_files(
     owned_units: tuple[OwnedUnit, ...],
     redirects: list[RedirectAggregateEntry],
     release_designations: Mapping[tuple[str, str], ReleaseDesignations],
+    previous_memo: BuildMemo | None = None,
+    memo: BuildMemo | None = None,
 ) -> StageDataFiles:
     """Write renderer-facing aggregates first, then private coordinator indexes."""
 
@@ -360,15 +364,19 @@ def _write_aggregate_files(
     mounts_path = (
         _write_items_file(data_root / "mounts.json", mounts) if mounts else None
     )
-    # One entry per page, written as it is built.
-    content_index_path = (
-        _write_items_file(
+    # One entry per page, written unit by unit as it is built.
+    content_index_path = None
+    if page_contributions:
+        write_utf8_text_chunks(
             data_root / "content-index.json",
-            _iter_content_index_entries(build_plan, page_contributions),
+            _content_index_chunks(
+                build_plan,
+                unit_contribution_manifests,
+                previous=previous_memo.content_index_texts if previous_memo is not None else {},
+                remembered=memo.content_index_texts if memo is not None else None,
+            ),
         )
-        if page_contributions
-        else None
-    )
+        content_index_path = str(Path("data") / "content-index.json")
 
     # Diagnostics are emitted publicly only after stripping private workspace
     # and work-root details. Raw coordinator paths must never leak into the
@@ -1069,6 +1077,40 @@ def _build_content_index_entries(
     page_contributions: tuple[StagedPageContributionWire, ...],
 ) -> list[ContentIndexEntry]:
     return list(_iter_content_index_entries(build_plan, page_contributions))
+
+
+def _content_index_chunks(
+    build_plan: EffectiveBuildPlan,
+    manifests: tuple[UnitContributionManifestWire, ...],
+    *,
+    previous: Mapping[str, tuple[object, str]],
+    remembered: dict[str, tuple[object, str]] | None,
+) -> Iterator[str]:
+    """The content index as ``_items_chunks`` formats it, one unit at a time.
+
+    A unit whose manifest is the object an earlier build serialized reuses
+    that build's text; entries depend on the page contributions only.
+    """
+
+    yield '{\n  "items": [\n'
+    separator = ""
+    for manifest in manifests:
+        if not manifest.pages:
+            continue
+        prior = previous.get(manifest.unit_id)
+        if prior is not None and prior[0] is manifest:
+            text = prior[1]
+        else:
+            text = ",\n".join(
+                _serialize_item(entry, indent="    ")
+                for entry in _iter_content_index_entries(build_plan, manifest.pages)
+            )
+        if remembered is not None:
+            remembered[manifest.unit_id] = (manifest, text)
+        yield separator
+        yield text
+        separator = ",\n"
+    yield "\n  ]\n}\n"
 
 
 def _iter_content_index_entries(

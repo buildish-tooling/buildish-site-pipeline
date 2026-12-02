@@ -108,6 +108,9 @@ class BuildMemo:
     # Inputs of each finalized page's front matter besides its contribution.
     component_front_matter: Mapping[str, object] = field(default_factory=dict)
     translations: Mapping[tuple[str, str | None, str], object] = field(default_factory=dict)
+    # Each unit's serialized content index entries, with the manifest they
+    # were serialized from.
+    content_index_texts: dict[str, tuple[object, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

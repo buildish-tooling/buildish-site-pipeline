@@ -195,7 +195,15 @@ class WatchIncrementalTests(unittest.TestCase):
         def _recording_load(**kwargs):
             normalized_unit_ids.append([])
             finalized_components.append([])
+            indexed_components.append(set())
             return original_load(**kwargs)
+
+        indexed_components: list[set[str]] = []
+        original_index = aggregates._iter_content_index_entries  # noqa: SLF001
+
+        def _recording_index(build_plan, pages):
+            indexed_components[-1].update(page.component_slug for page in pages)
+            return original_index(build_plan, pages)
 
         finalized_components: list[list[str]] = []
         original_finalize = aggregates.finalize_staged_page
@@ -218,6 +226,7 @@ class WatchIncrementalTests(unittest.TestCase):
                 unittest.mock.patch.object(aggregates, "_normalize_unit_manifest", side_effect=_recording_normalize),
                 unittest.mock.patch.object(aggregates, "_load_unit_contribution_manifests", side_effect=_recording_load),
                 unittest.mock.patch.object(aggregates, "finalize_staged_page", side_effect=_recording_finalize),
+                unittest.mock.patch.object(aggregates, "_iter_content_index_entries", side_effect=_recording_index),
             ):
                 watch_snapshot = _run_watch_then_snapshot(
                     workspace_root=workspace_root,
@@ -245,6 +254,8 @@ class WatchIncrementalTests(unittest.TestCase):
         for finalized in finalized_components[-2:]:
             self.assertTrue(finalized)
             self.assertEqual(set(finalized), {"spark-operator"})
+        self.assertEqual(indexed_components[0], {"spark", "spark-operator"})
+        self.assertEqual(indexed_components[-2:], [{"spark-operator"}, {"spark-operator"}])
 
     def test_provider_snapshot_edit_matches_fresh_clean_build(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:

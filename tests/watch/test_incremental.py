@@ -320,6 +320,46 @@ class WatchIncrementalTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(compared), 3)
 
+    def test_watch_removes_replaced_stages_and_cycle_trees_after_reporting(self) -> None:
+        from buildish_site_pipeline.commands import watch
+
+        pending_when_reported: list[int] = []
+        original_after = watch._after_reported_cycle  # noqa: SLF001
+
+        def _recording_after():
+            pending_when_reported.append(len(watch._trees_to_remove or ()))  # noqa: SLF001
+            original_after()
+            self.assertEqual(watch._trees_to_remove, [])  # noqa: SLF001
+
+        with _workspace(with_content_file=True) as workspace_root:
+            watched_file = workspace_root / "components/runtime/docs/index.md"
+
+            def _edit():
+                watched_file.write_text("edited\n", encoding="utf-8")
+                return (watched_file,)
+
+            with unittest.mock.patch.object(watch, "_after_reported_cycle", side_effect=_recording_after):
+                _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[(True, _edit), (False, None)],
+                )
+            leftovers = sorted(
+                path.name
+                for path in (workspace_root / "site").iterdir()
+                if path.name.startswith(".stage.")
+            )
+            watch_work_root = workspace_root / "site/.site-pipeline-work/watch"
+            self.assertTrue(watch_work_root.is_dir())
+            cycle_trees = sorted(path.name for path in watch_work_root.glob("cycle-*"))
+
+        # Each reported cycle left its cycle tree, and a replacement its old stage, to remove.
+        self.assertTrue(pending_when_reported)
+        self.assertTrue(all(count >= 1 for count in pending_when_reported))
+        self.assertGreaterEqual(max(pending_when_reported), 2)
+        self.assertEqual(leftovers, [])
+        self.assertEqual(cycle_trees, [])
+        self.assertIsNone(watch._trees_to_remove)  # noqa: SLF001
+
     def test_watch_freezes_the_heap_between_cycles_and_unfreezes_on_return(self) -> None:
         import gc
 

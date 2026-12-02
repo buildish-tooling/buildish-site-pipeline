@@ -1234,9 +1234,6 @@ class WatchInternalTests(unittest.TestCase):
                 "finalize_stage_publication",
                 return_value=publication,
             ), mock.patch.object(
-                watch_command,
-                "cleanup_after_publication",
-            ), mock.patch.object(
                 watch_command.shutil,
                 "rmtree",
             ), mock.patch.object(

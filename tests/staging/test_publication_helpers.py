@@ -259,6 +259,42 @@ class PublicationHelperTests(unittest.TestCase):
                         stage_root=stage_root,
                     )
 
+    def test_replace_stage_root_hands_the_replaced_stage_to_its_remover_only_on_success(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            stage_root = self._stage_tree(root / "public")
+            (stage_root / "previous.txt").write_text("previous", encoding="utf-8")
+            candidate_root = self._stage_tree(root / "candidate")
+            handed: list[Path] = []
+
+            _replace_stage_root(
+                candidate_stage_root=candidate_root,
+                stage_root=stage_root,
+                remove_replaced_stage=handed.append,
+            )
+
+            self.assertEqual(len(handed), 1)
+            self.assertTrue((handed[0] / "previous.txt").is_file())
+            self.assertFalse((stage_root / "previous.txt").exists())
+
+            failed_candidate = self._stage_tree(root / "failed-candidate")
+            real_replace = Path.replace
+
+            def replace(path: Path, target: Path) -> Path:
+                if path == failed_candidate and target == stage_root:
+                    raise OSError("publish failed")
+                return real_replace(path, target)
+
+            with patch.object(Path, "replace", autospec=True, side_effect=replace):
+                with self.assertRaises(RetainedStageError):
+                    _replace_stage_root(
+                        candidate_stage_root=failed_candidate,
+                        stage_root=stage_root,
+                        remove_replaced_stage=handed.append,
+                    )
+            self.assertEqual(len(handed), 1)
+            self.assertEqual(sorted(path.name for path in root.iterdir() if ".backup." in path.name), [handed[0].name])
+
     def test_replace_stage_root_restores_previous_stage_on_publish_failure(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

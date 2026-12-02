@@ -55,10 +55,7 @@ from buildish_site_pipeline.models.emitted.planning_stage_contract import (
 )
 from buildish_site_pipeline.planning.errors import PlanningInputFailure
 from buildish_site_pipeline.planning import evaluate_planning
-from buildish_site_pipeline.staging.coordinator import (
-    cleanup_after_publication,
-    run_build,
-)
+from buildish_site_pipeline.staging.coordinator import run_build
 from buildish_site_pipeline.staging.incremental_metadata import (
     COORDINATOR_OWNER_ID,
     RetainedStageIncrementalState,
@@ -286,7 +283,7 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
         profile=invocation.profile,
     )
 
-    with _frozen_heap_between_cycles(), _open_watch_event_output(
+    with _frozen_heap_between_cycles(), _trees_removed_after_cycles(), _open_watch_event_output(
         request=watch_event_request, stdout=stdout
     ) as event_sink:
         watch_io = _WatchIo(
@@ -392,7 +389,7 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
             if shutdown_controller.stop_event.is_set():
                 return _watch_success_result(outcome.report)
             watch_io.emit_ready(outcome.report)
-            _settle_heap()
+            _after_reported_cycle()
             trusted_stage = outcome.trusted_stage
             last_report = outcome.report
             current_watch_roots = outcome.watch_roots
@@ -443,6 +440,49 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
                         return _watch_success_result(last_report)
                     if not pending_dirty_paths:
                         break
+
+
+# Directory trees whose removal waits until the current cycle is reported;
+# ``None`` outside ``run_watch``, where trees are removed right away.
+_trees_to_remove: list[Path] | None = None
+
+
+@contextmanager
+def _trees_removed_after_cycles() -> Iterator[None]:
+    """Defer tree removal to after each reported cycle, and remove the rest on return."""
+
+    global _trees_to_remove
+    _trees_to_remove = []
+    try:
+        yield
+    finally:
+        _remove_deferred_trees()
+        _trees_to_remove = None
+
+
+def _remove_tree_after_cycle(path: Path) -> None:
+    """Remove a cycle's private tree once the cycle is reported.
+
+    A replaced stage and a cycle's work directories hold as many entries
+    as the stage itself, and removing them right away delayed the report.
+    """
+
+    if _trees_to_remove is None:
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        _trees_to_remove.append(path)
+
+
+def _remove_deferred_trees() -> None:
+    while _trees_to_remove:
+        shutil.rmtree(_trees_to_remove.pop(), ignore_errors=True)
+
+
+def _after_reported_cycle() -> None:
+    """Do the deferred work of a cycle whose result is already reported."""
+
+    _remove_deferred_trees()
+    _settle_heap()
 
 
 @contextmanager
@@ -582,7 +622,7 @@ def _run_follow_up_cycle(
     watch_io.emit_cycle_log(
         report=outcome.report, dirty_paths=dirty_paths, watch_roots=outcome.watch_roots
     )
-    _settle_heap()
+    _after_reported_cycle()
 
     if not outcome.report.summary.stage_usable:
         raise StageIntegrityError(
@@ -756,6 +796,7 @@ def _run_watch_cycle(
             candidate_stage_root=build_outcome.layout.next_stage_root,
             stage_root=invocation.layout.stage_root,
             allow_replace_existing=invocation.layout.stage_root.exists(),
+            remove_replaced_stage=_remove_tree_after_cycle,
         )
     except (RetainedStageError, StageIntegrityError) as exc:
         return _failed_cycle_outcome(
@@ -770,9 +811,8 @@ def _run_watch_cycle(
             private_roots=(invocation.layout.work_root, invocation.layout.stage_root),
         )
     finally:
-        if build_outcome is not None:
-            cleanup_after_publication(build_outcome)
-        shutil.rmtree(cycle_root, ignore_errors=True)
+        # The build's work root is inside the cycle root.
+        _remove_tree_after_cycle(cycle_root)
 
     next_trusted_stage = _published_trusted_stage(publication.stage_root, build_outcome)
     if next_trusted_stage is not None:

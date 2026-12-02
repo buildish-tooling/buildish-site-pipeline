@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import os
 import shutil
 import tempfile
@@ -46,8 +48,13 @@ def finalize_stage_publication(
     candidate_stage_root: Path,
     stage_root: Path,
     allow_replace_existing: bool = False,
+    remove_replaced_stage: Callable[[Path], None] | None = None,
 ) -> StagePublicationResult:
-    """Publish a previously materialized candidate stage tree atomically."""
+    """Publish a previously materialized candidate stage tree atomically.
+
+    After a successful replacement, the previous stage, moved aside, is
+    removed with ``remove_replaced_stage`` when given, which may defer it.
+    """
 
     validate_visible_stage_target_path(stage_root)
     normalized_candidate_root = candidate_stage_root.resolve(strict=False)
@@ -66,6 +73,7 @@ def finalize_stage_publication(
         return _replace_stage_root(
             candidate_stage_root=normalized_candidate_root,
             stage_root=normalized_stage_root,
+            remove_replaced_stage=remove_replaced_stage,
         )
 
     _validate_initial_stage_root(normalized_stage_root)
@@ -318,7 +326,10 @@ def _stat_device_id(path: Path) -> int:
 
 
 def _replace_stage_root(
-    *, candidate_stage_root: Path, stage_root: Path
+    *,
+    candidate_stage_root: Path,
+    stage_root: Path,
+    remove_replaced_stage: Callable[[Path], None] | None = None,
 ) -> StagePublicationResult:
     parent_path = stage_root.parent
     parent_path.mkdir(parents=True, exist_ok=True)
@@ -350,7 +361,10 @@ def _replace_stage_root(
         ) from exc
     finally:
         if backup_root.exists():
-            shutil.rmtree(backup_root, ignore_errors=True)
+            if published and remove_replaced_stage is not None:
+                remove_replaced_stage(backup_root)
+            else:
+                shutil.rmtree(backup_root, ignore_errors=True)
     if published:
         _fsync_published_stage(stage_root)
     return StagePublicationResult(

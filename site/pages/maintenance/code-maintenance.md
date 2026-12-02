@@ -134,6 +134,10 @@ environments.
 - noisy, duplicate, delayed, or coalesced change bursts from bind-mounted,
   containerized, or macOS-hosted workspaces must converge to the same final
   result as a clean rebuild
+- watch may skip re-checking page roots that no reported change touched; it
+  re-checks every page root after periods whose changes were not reported, such
+  as startup and watched-root changes, and at least once a minute, so a change
+  whose notification was lost is picked up by a later cycle
 - publication logic must not assume cross-filesystem atomic rename support; keep
   private work areas and finalized publication strategy aligned with the actual
   filesystem guarantees that exist at runtime

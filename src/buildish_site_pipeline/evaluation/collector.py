@@ -70,6 +70,16 @@ class DiagnosticCollector:
     def extend(self, diagnostics: tuple[PipelineDiagnosticEntry, ...]) -> None:
         self._entries.extend(diagnostics)
 
+    def mark(self) -> int:
+        """Return a position for ``added_since``."""
+
+        return len(self._entries)
+
+    def added_since(self, mark: int) -> tuple[PipelineDiagnosticEntry, ...]:
+        """Return the diagnostics added after ``mark``, in the order they were added."""
+
+        return tuple(self._entries[mark:])
+
     def build(self) -> tuple[PipelineDiagnosticEntry, ...]:
         return tuple(sorted(self._entries, key=_diagnostic_sort_key))
 

@@ -56,11 +56,15 @@ from .types import (
     PageInventory,
     ReleaseNotesInventory,
     RememberedPageScan,
+    RememberedRootScan,
     ValidatedReleaseNotes,
 )
 
 # Covers coarse file-system timestamps and the kernel's coarse clock.
 _SETTLED_NS = 2_000_000_000
+# Even while changes are reported, every page root is walked at least this
+# often, which bounds how long a change a watcher missed goes unseen.
+_FULL_SCAN_INTERVAL_NS = 60_000_000_000
 
 _PAGE_INPUT_KINDS = {
     MaterializationInputKind.SITE_PAGES,
@@ -96,28 +100,88 @@ def validate_page_scan(
 
     With a ``memo``, a page whose file status is unchanged since an earlier
     scan in this process reuses that scan's record instead of being read.
+    When the memo knows every change since its last scan, a page root that
+    no change touched reuses that scan's result without being walked; see
+    ``_reusable_root_scan``. Otherwise, and at least every
+    ``_FULL_SCAN_INTERVAL_NS``, every root is walked.
     """
 
     cache = build_cache if build_cache is not None else BuildCache.disabled()
     stop_after = content_index_limit() + 1
     pages: list[InventoryPage] = []
+    full_scan = memo is None or not memo.changes_known or (
+        time.monotonic_ns() - memo.last_full_scan_ns >= _FULL_SCAN_INTERVAL_NS
+    )
+    root_scans: dict[str, RememberedRootScan] = {}
+    complete = True
     for context in _page_root_contexts(planning):
-        pages.extend(
-            _scan_page_root(
-                context=context,
-                collector=collector,
-                max_pages=stop_after - len(pages),
-                cache=cache,
-                remembered=memo.page_scans if memo is not None else None,
-            )
+        root_key = str(context.root)
+        reused = (
+            _reusable_root_scan(context, memo, root_key)
+            if memo is not None and not full_scan
+            else None
         )
+        if reused is not None and len(reused.pages) < stop_after - len(pages):
+            collector.extend(reused.diagnostics)
+            partition = context.component_slug or SITE_PARTITION
+            for record, key in reused.records:
+                reuse_scan_record(record, key=key, cache=cache, partition=partition)
+            pages.extend(reused.pages)
+            root_scans[root_key] = reused
+            continue
+        mark = collector.mark()
+        records: list[tuple[PageScanRecord, str | None]] = []
+        max_pages = stop_after - len(pages)
+        root_pages = _scan_page_root(
+            context=context,
+            collector=collector,
+            max_pages=max_pages,
+            cache=cache,
+            remembered=memo.page_scans if memo is not None else None,
+            records=records,
+        )
+        pages.extend(root_pages)
         if len(pages) >= stop_after:
-            return PageInventory(pages=tuple(pages), complete=False)
+            complete = False
+            break
+        root_scans[root_key] = RememberedRootScan(
+            context, tuple(root_pages), collector.added_since(mark), tuple(records)
+        )
+    if memo is not None:
+        memo.root_scans = root_scans
+        memo.changes_known = complete
+        memo.changed_paths.clear()
+        if full_scan:
+            memo.last_full_scan_ns = time.monotonic_ns()
+    if not complete:
+        return PageInventory(pages=tuple(pages), complete=False)
     for item in release_notes.items if release_notes is not None else ():
         pages.append(_release_notes_page(planning, item))
         if len(pages) >= stop_after:
             return PageInventory(pages=tuple(pages), complete=False)
     return PageInventory(pages=tuple(pages))
+
+
+def _reusable_root_scan(
+    context: _PageRootContext, memo: EvaluationMemo, root_key: str
+) -> RememberedRootScan | None:
+    """Return a root's last scan when no reported change can affect it.
+
+    The root must be below a watched root, no changed path may be the root,
+    within it or one of its ancestors, and its context must be unchanged.
+    Paths are compared resolved, as the watcher reports them.
+    """
+
+    prior = memo.root_scans.get(root_key)
+    if prior is None or prior.context != context:
+        return None
+    root_real = os.path.realpath(context.root)
+    if not any(_is_contained(root_real, watched) for watched in memo.watched_roots):
+        return None
+    for changed in memo.changed_paths:
+        if _is_contained(changed, root_real) or _is_contained(root_real, changed):
+            return None
+    return prior
 
 
 def _release_notes_page(
@@ -222,6 +286,7 @@ def _scan_page_root(
     max_pages: int,
     cache: BuildCache,
     remembered: dict[str, RememberedPageScan] | None = None,
+    records: list[tuple[PageScanRecord, str | None]] | None = None,
 ) -> list[InventoryPage]:
     if max_pages <= 0:
         return []
@@ -293,6 +358,7 @@ def _scan_page_root(
                                 cache=cache,
                                 remembered=remembered,
                                 context_matches=context_matches,
+                                records=records,
                             )
                         ) is not None:
                             pages.append(page)
@@ -310,6 +376,7 @@ def _scan_page_root(
                                 collector=collector,
                                 cache=cache,
                                 remembered=remembered,
+                                records=records,
                             )
                         )
                         if len(pages) >= max_pages:
@@ -328,6 +395,7 @@ def _remembered_page(
     cache: BuildCache,
     remembered: dict[str, RememberedPageScan],
     context_matches: dict[int, tuple[object, bool]],
+    records: list[tuple[PageScanRecord, str | None]] | None = None,
 ) -> InventoryPage | None:
     """Return the remembered page of an unchanged file in an equal context."""
 
@@ -354,6 +422,8 @@ def _remembered_page(
         return None
     partition = context.component_slug or SITE_PARTITION
     reuse_scan_record(prior.record, key=prior.cache_key, cache=cache, partition=partition)
+    if records is not None:
+        records.append((prior.record, prior.cache_key))
     _add_record_diagnostics(
         record=prior.record,
         relative_path=relative_path,
@@ -384,6 +454,7 @@ def _scan_page_file(
     collector: DiagnosticCollector,
     cache: BuildCache,
     remembered: dict[str, RememberedPageScan] | None = None,
+    records: list[tuple[PageScanRecord, str | None]] | None = None,
 ) -> InventoryPage:
     partition = context.component_slug or SITE_PARTITION
     path = str(entry)
@@ -404,6 +475,8 @@ def _scan_page_file(
             prior = remembered.get(path)
             if prior is not None and prior.file_status == file_status:
                 reuse_scan_record(prior.record, key=prior.cache_key, cache=cache, partition=partition)
+                if records is not None:
+                    records.append((prior.record, prior.cache_key))
                 page = _scanned_page(
                     record=prior.record,
                     entry=entry,
@@ -438,6 +511,8 @@ def _scan_page_file(
         cache=cache,
         partition=partition,
     )
+    if records is not None:
+        records.append((record, cache_key))
     page = _scanned_page(
         record=record,
         entry=entry,

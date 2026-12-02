@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -185,6 +186,61 @@ class EvaluationMemo:
     page_scans: dict[str, RememberedPageScan] = field(default_factory=dict)
     link_checks: RememberedLinkChecks | None = None
     claims: ClaimsMemo = field(default_factory=ClaimsMemo)
+    # Each page root's last scan, by root path.
+    root_scans: dict[str, RememberedRootScan] = field(default_factory=dict)
+    # Whether every change below ``watched_roots`` since the last page scan
+    # is in ``changed_paths``, as a file watcher reported them.
+    changes_known: bool = False
+    watched_roots: tuple[str, ...] = ()
+    changed_paths: list[str] = field(default_factory=list)
+    last_full_scan_ns: int = 0
+
+    def observe_changes(self, watched_roots: tuple[Path, ...], changed_paths: tuple[Path, ...]) -> None:
+        """Record changes a file watcher reported below ``watched_roots``.
+
+        The paths are resolved. Changes reported under other roots than
+        earlier ones are unknown, since the earlier roots' reports may not
+        have covered the new roots.
+        """
+
+        roots = _resolved_roots(watched_roots)
+        if self.watched_roots and roots != self.watched_roots:
+            self.changes_known = False
+            self.changed_paths.clear()
+        self.watched_roots = roots
+        self.changed_paths.extend(str(path) for path in changed_paths)
+
+    def observe_unknown_changes(self, watched_roots: tuple[Path, ...]) -> None:
+        """Record that files may have changed without being reported, and that
+        later reports cover ``watched_roots``."""
+
+        self.changes_known = False
+        self.changed_paths.clear()
+        self.watched_roots = _resolved_roots(watched_roots)
+
+    def expect_reports_below(self, watched_roots: tuple[Path, ...]) -> None:
+        """Record that later reports cover ``watched_roots`` from now on.
+
+        For the caller of a full scan that registers the watcher for these
+        roots, and checks the time in between itself.
+        """
+
+        self.watched_roots = _resolved_roots(watched_roots)
+
+
+def _resolved_roots(roots: tuple[Path, ...]) -> tuple[str, ...]:
+    return tuple(sorted(os.path.realpath(root) for root in roots))
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedRootScan:
+    """One page root's scan: its pages, the diagnostics it reported, and each
+    page's scan record and cache key, for the root context ``context``."""
+
+    context: object
+    pages: tuple[InventoryPage, ...]
+    diagnostics: tuple[PipelineDiagnosticEntry, ...]
+    records: tuple[tuple[PageScanRecord, str | None], ...]
 
 
 @dataclass(slots=True)

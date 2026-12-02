@@ -616,6 +616,7 @@ def _run_follow_up_cycle(
         trusted_stage=trusted_stage,
         prior_watch_roots=last_watch_roots,
         dirty_paths=dirty_paths,
+        changes_reported=bool(dirty_paths),
     )
     _emit_cycle_report(invocation=invocation, report=outcome.report, stdout=stdout)
     watch_io.emit_cycle_event(outcome.report)
@@ -653,7 +654,24 @@ def _run_watch_cycle(
     trusted_stage: TrustedStageState | None,
     prior_watch_roots: tuple[Path, ...],
     dirty_paths: tuple[Path, ...],
+    changes_reported: bool = False,
 ) -> WatchCycleOutcome:
+    """Run one watch cycle.
+
+    ``changes_reported`` says that ``dirty_paths`` are every change a file
+    watcher reported below ``prior_watch_roots`` since the previous cycle.
+    """
+
+    evaluation_memo = (
+        trusted_stage.evaluation_memo
+        if trusted_stage is not None and trusted_stage.evaluation_memo is not None
+        else EvaluationMemo()
+    )
+    # Recorded before anything can fail, so a later cycle's scan still sees them.
+    if changes_reported:
+        evaluation_memo.observe_changes(prior_watch_roots, dirty_paths)
+    else:
+        evaluation_memo.observe_unknown_changes(prior_watch_roots)
     try:
         loaded_inputs = load_workspace_inputs(
             invocation.layout.workspace_root, invocation.layout.catalog_path, profile=invocation.profile
@@ -669,11 +687,6 @@ def _run_watch_cycle(
             stage_root=invocation.layout.stage_root,
             work_root=invocation.layout.work_root,
             report_output=invocation.report_request.output_path,
-        )
-        evaluation_memo = (
-            trusted_stage.evaluation_memo
-            if trusted_stage is not None and trusted_stage.evaluation_memo is not None
-            else EvaluationMemo()
         )
         build_cache = open_build_cache(
             work_root=invocation.layout.work_root,
@@ -717,6 +730,10 @@ def _run_watch_cycle(
         provider_snapshot_path=loaded_inputs.provider_snapshot_path,
         planning_roots=planning_roots + build_input_roots + _snapshot_watch_roots(loaded_inputs.provider_snapshot_paths, invocation.layout.workspace_root),
     )
+    if not changes_reported:
+        # The watcher is (re)registered for these roots after this cycle, and
+        # watch reconciles changes made before that registration.
+        evaluation_memo.expect_reports_below(watch_roots)
     if not evaluation.stage_gate.allowed or evaluation.build_plan is None:
         return WatchCycleOutcome(
             report=build_stage_run_report(

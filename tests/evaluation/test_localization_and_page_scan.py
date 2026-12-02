@@ -400,6 +400,100 @@ class LocalizationAndPageScanTests(unittest.TestCase):
             for remembered in memo.page_scans.values():
                 self.assertIsNotNone(reloaded.get("spark", SCAN_LAYER, remembered.cache_key))
 
+    def test_validate_page_scan_reuses_roots_no_reported_change_touched(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            development = base / "development"
+            candidate = base / "candidate"
+            development.mkdir()
+            candidate.mkdir()
+            (development / "a.md").write_text("[a](../b/)\n", encoding="utf-8")
+            (candidate / "b.md").write_text("---\n- not a mapping\n---\nbody\n", encoding="utf-8")
+            planning = self._planning(
+                self._local_input(development),
+                self._local_input(candidate, input_kind=MaterializationInputKind.CANDIDATE),
+            )
+            memo = EvaluationMemo()
+            walked: list[str] = []
+            original_walk = page_scan._scan_page_root  # noqa: SLF001
+
+            def recording_walk(**kwargs):
+                walked.append(kwargs["context"].root.name)
+                return original_walk(**kwargs)
+
+            def scan() -> tuple[tuple[str, ...], tuple[str, ...]]:
+                walked.clear()
+                collector = DiagnosticCollector()
+                with mock.patch.object(page_scan, "_scan_page_root", side_effect=recording_walk):
+                    scanned = validate_page_scan(planning, collector, memo=memo)
+                return (
+                    tuple(page.relative_path for page in scanned.pages),
+                    tuple(entry.code for entry in collector.build()),
+                )
+
+            first = scan()
+            self.assertEqual(sorted(walked), ["candidate", "development"])
+            self.assertEqual(first, (("a.md", "b.md"), ("page-front-matter-invalid",)))
+
+            # Only the root with a reported change is walked; the other's
+            # pages and diagnostics are reused.
+            (development / "c.md").write_text("c\n", encoding="utf-8")
+            memo.observe_changes((base,), (development / "c.md",))
+            self.assertEqual(scan(), (("a.md", "c.md", "b.md"), ("page-front-matter-invalid",)))
+            self.assertEqual(walked, ["development"])
+
+            memo.observe_changes((base,), ())
+            self.assertEqual(scan(), (("a.md", "c.md", "b.md"), ("page-front-matter-invalid",)))
+            self.assertEqual(walked, [])
+
+            # A change of an ancestor directory touches every root below it.
+            memo.observe_changes((base,), (base,))
+            scan()
+            self.assertEqual(sorted(walked), ["candidate", "development"])
+
+            # Unknown changes, other watched roots, and an elapsed interval walk every root.
+            memo.observe_unknown_changes((base,))
+            scan()
+            self.assertEqual(sorted(walked), ["candidate", "development"])
+            memo.observe_changes((development,), ())
+            scan()
+            self.assertEqual(sorted(walked), ["candidate", "development"])
+            memo.observe_changes((development,), ())
+            scan()
+            # Only the root below the watched root is reused.
+            self.assertEqual(walked, ["candidate"])
+            with mock.patch.object(page_scan, "_FULL_SCAN_INTERVAL_NS", 0):
+                memo.observe_changes((development,), ())
+                scan()
+            self.assertEqual(sorted(walked), ["candidate", "development"])
+
+    def test_evaluation_memo_tracks_whether_reported_changes_are_complete(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            first, second = Path(temp_dir) / "first", Path(temp_dir) / "second"
+            memo = EvaluationMemo()
+            memo.changes_known = True
+
+            # The first report sets the roots reports cover.
+            memo.observe_changes((first,), (first / "a.md",))
+            self.assertTrue(memo.changes_known)
+            self.assertEqual(memo.changed_paths, [str(first / "a.md")])
+
+            # Reports under other roots cannot vouch for the earlier ones.
+            memo.observe_changes((second,), (second / "b.md",))
+            self.assertFalse(memo.changes_known)
+            self.assertEqual(memo.changed_paths, [str(second / "b.md")])
+
+            memo.changes_known = True
+            memo.observe_unknown_changes((first,))
+            self.assertFalse(memo.changes_known)
+            self.assertEqual(memo.changed_paths, [])
+
+            # A full scan's caller can move the roots without losing what is known.
+            memo.changes_known = True
+            memo.expect_reports_below((second,))
+            memo.observe_changes((second,), ())
+            self.assertTrue(memo.changes_known)
+
     def test_validate_page_scan_accepts_empty_front_matter_blocks(self) -> None:
         collector = DiagnosticCollector()
         with TemporaryDirectory() as temp_dir:

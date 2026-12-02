@@ -160,11 +160,17 @@ class ReleaseNotesInventory:
 
 @dataclass(frozen=True, slots=True)
 class RememberedPageScan:
-    """A page's scan record and the file status it was read with."""
+    """A page's scan record and the file status it was read with.
+
+    ``page`` is the inventory page built from the record for the page root
+    context ``context``.
+    """
 
     file_status: tuple[int, ...]
     cache_key: str | None
     record: PageScanRecord
+    context: object = None
+    page: InventoryPage | None = None
 
 
 @dataclass(slots=True)

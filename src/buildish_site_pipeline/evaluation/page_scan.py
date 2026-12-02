@@ -230,6 +230,8 @@ def _scan_page_root(
     excluded_files = {str(path) for path in context.excluded_files}
     pages: list[InventoryPage] = []
     seen_dirs: set[str] = set()
+    # Whether each remembered page's context equals this root's, by identity.
+    context_matches: dict[int, tuple[object, bool]] = {}
     # Directory path, its root-relative prefix, and its resolved path.
     stack = [(str(context.root), "", root_real)]
 
@@ -282,6 +284,21 @@ def _scan_page_root(
                                 continue
                             stack.append((entry.path, relative_path + "/", entry_real))
                             continue
+                        if remembered is not None and (
+                            page := _remembered_page(
+                                entry=entry,
+                                relative_path=relative_path,
+                                context=context,
+                                collector=collector,
+                                cache=cache,
+                                remembered=remembered,
+                                context_matches=context_matches,
+                            )
+                        ) is not None:
+                            pages.append(page)
+                            if len(pages) >= max_pages:
+                                return _ordered_pages(pages)
+                            continue
                         entry_path = Path(entry.path)
                         if not is_supported_page_path(entry_path):
                             continue
@@ -300,6 +317,50 @@ def _scan_page_root(
         except OSError as exc:
             _add_scan_failure(context=context, collector=collector, reason=str(exc))
     return _ordered_pages(pages)
+
+
+def _remembered_page(
+    *,
+    entry: os.DirEntry[str],
+    relative_path: str,
+    context: _PageRootContext,
+    collector: DiagnosticCollector,
+    cache: BuildCache,
+    remembered: dict[str, RememberedPageScan],
+    context_matches: dict[int, tuple[object, bool]],
+) -> InventoryPage | None:
+    """Return the remembered page of an unchanged file in an equal context."""
+
+    prior = remembered.get(entry.path)
+    if prior is None or prior.page is None or prior.page.relative_path != relative_path:
+        return None
+    match = context_matches.get(id(prior.context))
+    if match is None or match[0] is not prior.context:
+        match = (prior.context, prior.context == context)
+        context_matches[id(prior.context)] = match
+    if not match[1]:
+        return None
+    try:
+        status = entry.stat()
+    except OSError:
+        return None
+    if prior.file_status != (
+        status.st_dev,
+        status.st_ino,
+        status.st_size,
+        status.st_mtime_ns,
+        status.st_ctime_ns,
+    ):
+        return None
+    partition = context.component_slug or SITE_PARTITION
+    reuse_scan_record(prior.record, key=prior.cache_key, cache=cache, partition=partition)
+    _add_record_diagnostics(
+        record=prior.record,
+        relative_path=relative_path,
+        context=context,
+        collector=collector,
+    )
+    return prior.page
 
 
 def _is_contained(path: str, root: str) -> bool:
@@ -343,13 +404,15 @@ def _scan_page_file(
             prior = remembered.get(path)
             if prior is not None and prior.file_status == file_status:
                 reuse_scan_record(prior.record, key=prior.cache_key, cache=cache, partition=partition)
-                return _scanned_page(
+                page = _scanned_page(
                     record=prior.record,
                     entry=entry,
                     relative_path=relative_path,
                     context=context,
                     collector=collector,
                 )
+                remembered[path] = RememberedPageScan(file_status, prior.cache_key, prior.record, context, page)
+                return page
     try:
         text = entry.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -375,6 +438,13 @@ def _scan_page_file(
         cache=cache,
         partition=partition,
     )
+    page = _scanned_page(
+        record=record,
+        entry=entry,
+        relative_path=relative_path,
+        context=context,
+        collector=collector,
+    )
     # A file changed within the timestamp granularity could change again
     # without changing its status, so only settled files are remembered.
     if (
@@ -382,14 +452,8 @@ def _scan_page_file(
         and file_status is not None
         and time.time_ns() - max(file_status[3], file_status[4]) > _SETTLED_NS
     ):
-        remembered[path] = RememberedPageScan(file_status, cache_key, record)
-    return _scanned_page(
-        record=record,
-        entry=entry,
-        relative_path=relative_path,
-        context=context,
-        collector=collector,
-    )
+        remembered[path] = RememberedPageScan(file_status, cache_key, record, context, page)
+    return page
 
 
 def _scanned_page(

@@ -29,7 +29,7 @@ from buildish_site_pipeline.evaluation.localization import validate_localization
 from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.evaluation import page_scan
 from buildish_site_pipeline.evaluation.page_scan_cache import SCAN_LAYER
-from buildish_site_pipeline.evaluation.types import EvaluationMemo
+from buildish_site_pipeline.evaluation.types import EvaluationMemo, InventoryPage
 from buildish_site_pipeline.evaluation.page_scan import validate_page_scan
 from buildish_site_pipeline.evaluation.types import (
     ExtractedLinkReference,
@@ -353,13 +353,16 @@ class LocalizationAndPageScanTests(unittest.TestCase):
                     read_names.append(path.name)
                 return original_read_text(path, *args, **kwargs)
 
-            def scan() -> tuple[tuple[str, ...], ...]:
+            scanned_pages: list[tuple[InventoryPage, ...]] = []
+
+            def scan(scan_planning=planning) -> tuple[tuple[str, ...], ...]:
                 # Each scan opens and completely saves its own cache, as a cycle does.
                 read_names.clear()
                 cache = BuildCache(cache_root)
                 with mock.patch.object(Path, "read_text", counting_read_text):
-                    scanned = validate_page_scan(planning, DiagnosticCollector(), build_cache=cache, memo=memo)
+                    scanned = validate_page_scan(scan_planning, DiagnosticCollector(), build_cache=cache, memo=memo)
                 cache.save()
+                scanned_pages.append(scanned.pages)
                 return tuple(tuple(link.href for link in page.extracted_links) for page in scanned.pages)
 
             # Files changed within the settling time are read again.
@@ -372,6 +375,21 @@ class LocalizationAndPageScanTests(unittest.TestCase):
 
                 self.assertEqual(scan(), (("../b/",), ("../a/",)))
                 self.assertEqual(read_names, [])
+                # Unchanged files in an unchanged root context are the same pages.
+                for before, after in zip(scanned_pages[-2], scanned_pages[-1], strict=True):
+                    self.assertIs(after, before)
+
+                # Another context rebuilds the pages from the remembered records.
+                candidate = self._planning(
+                    self._local_input(docs_root, input_kind=MaterializationInputKind.CANDIDATE)
+                )
+                scan(candidate)
+                self.assertEqual(read_names, [])
+                self.assertNotEqual(scanned_pages[-1][0].input_id, scanned_pages[-2][0].input_id)
+                scan(candidate)
+                for before, after in zip(scanned_pages[-2], scanned_pages[-1], strict=True):
+                    self.assertIs(after, before)
+                scan()
 
                 (docs_root / "b.md").write_text("[c](../c/)\n", encoding="utf-8")
                 self.assertEqual(scan(), (("../b/",), ("../c/",)))

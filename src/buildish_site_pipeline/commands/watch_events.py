@@ -60,6 +60,12 @@ class _WatchEventStream:
         )
         self._stop_event = stop_event
         self._default_filter = DefaultFilter()
+        self._owned_roots, self._owned_name_prefixes = _pipeline_owned_prefixes(
+            stage_root=stage_root,
+            resolved_stage_root=self._stage_root,
+            work_root=work_root,
+            resolved_work_root=self._work_root,
+        )
         self._watch_roots = watch_roots
         self._raw_events = self._open_raw_events(watch_roots)
 
@@ -158,6 +164,13 @@ class _WatchEventStream:
             close()
 
     def _watch_filter(self, change: Change, changed_path: str) -> bool:
+        # Publishing replaces the stage, which reports every file in it; reject
+        # such paths lexically before the resolving check below.
+        if changed_path.startswith(self._owned_name_prefixes) or any(
+            changed_path == root or changed_path.startswith(root + "/")
+            for root in self._owned_roots
+        ):
+            return False
         return self._default_filter(
             change, changed_path
         ) and not _is_pipeline_owned_path(
@@ -385,6 +398,35 @@ def _coalesce_dirty_paths(paths: tuple[Path, ...] | list[Path]) -> tuple[Path, .
             continue
         coalesced.append(path)
     return tuple(coalesced)
+
+
+def _pipeline_owned_prefixes(
+    *, stage_root: Path, resolved_stage_root: Path, work_root: Path, resolved_work_root: Path
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return path strings below which ``_is_pipeline_owned_path`` always holds.
+
+    The first tuple holds owned directories, the second prefixes of owned
+    sibling names: the stage's temporary and backup directories. The stage
+    and work roots are included as passed and resolved, since reported paths
+    use the form a watch root was registered with; a path lexically below
+    either form resolves below the resolved root unless it passes through a
+    symlink: stage validation rejects symlinks, and the pipeline creates
+    none in the work tree.
+    """
+
+    site_root = resolved_stage_root.parent
+    roots = {
+        str(path)
+        for path in (
+            stage_root.absolute(),
+            resolved_stage_root,
+            work_root.absolute(),
+            resolved_work_root,
+            site_root / "build",
+            site_root / "resources/_gen",
+        )
+    }
+    return tuple(sorted(roots)), (str(site_root / f".{resolved_stage_root.name}."),)
 
 
 def _is_pipeline_owned_path(

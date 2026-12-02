@@ -28,6 +28,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from watchfiles import Change
+
 import buildish_site_pipeline.commands.watch as watch_command
 from buildish_site_pipeline.cli import _run
 from buildish_site_pipeline.cli.contract import (
@@ -358,6 +360,76 @@ class WatchInternalTests(unittest.TestCase):
                     event_output=event_output,
                 ),
             )
+
+    def test_watch_filter_rejects_owned_paths_lexically_and_agrees_with_full_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            real_root = Path(tempdir).resolve() / "real"
+            (real_root / "site").mkdir(parents=True)
+            workspace_root = Path(tempdir).resolve() / "linked"
+            workspace_root.symlink_to(real_root, target_is_directory=True)
+            stage_root = workspace_root / "site/.stage"
+            work_root = workspace_root / "site/.site-pipeline-work"
+            report_output = workspace_root / "watch-report.json"
+            with mock.patch("buildish_site_pipeline.commands.watch_events.watch", return_value=iter(())):
+                stream = _WatchEventStream(
+                    watch_roots=(workspace_root,),
+                    stage_root=stage_root,
+                    work_root=work_root,
+                    report_output=report_output,
+                    event_output=None,
+                    stop_event=threading.Event(),
+                )
+            # Stage and work roots match as passed and resolved; the other
+            # renderer and publication paths match below the resolved site root.
+            lexically_owned = [
+                root / relative
+                for root in (workspace_root, real_root)
+                for relative in (
+                    "site/.stage",
+                    "site/.stage/content/index.md",
+                    "site/.site-pipeline-work/watch/cycle-000002/x.json",
+                )
+            ] + [
+                real_root / relative
+                for relative in (
+                    "site/..stage.backup.abc/content/index.md",
+                    "site/..stage.tmp/data",
+                    "site/build/hugo.log",
+                    "site/resources/_gen/assets/main.css",
+                )
+            ]
+            other = [
+                root / relative
+                for root in (workspace_root, real_root)
+                for relative in (
+                    "site/.stage2/index.md",
+                    "site/..stage.backup.abc/content/index.md",
+                    "site/build/hugo.log",
+                    "site/resources",
+                    "site/pages/index.md",
+                    "watch-report.json",
+                    "components/runtime/docs/index.md",
+                )
+            ]
+            for path in lexically_owned:
+                with (
+                    self.subTest(path=path),
+                    mock.patch(
+                        "buildish_site_pipeline.commands.watch_events._is_pipeline_owned_path",
+                        side_effect=AssertionError("resolved owned path"),
+                    ),
+                ):
+                    self.assertFalse(stream._watch_filter(Change.modified, str(path)))  # noqa: SLF001
+            for path in lexically_owned + other:
+                with self.subTest(path=path):
+                    expected = not _is_pipeline_owned_path(
+                        path=path,
+                        stage_root=stage_root,
+                        work_root=work_root,
+                        report_output=report_output,
+                        event_output=None,
+                    )
+                    self.assertEqual(stream._watch_filter(Change.modified, str(path)), expected)  # noqa: SLF001
 
     def test_dirty_unit_mapping_targets_component_unit_for_component_edit(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:

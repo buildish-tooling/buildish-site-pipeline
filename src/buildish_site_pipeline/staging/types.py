@@ -81,6 +81,18 @@ class StageDestination:
 
 
 @dataclass(frozen=True, slots=True)
+class NormalizedUnitManifest:
+    """A unit's normalized page contributions and the inputs they depend on.
+
+    Normalizing a retained unit again yields the same result while the
+    inputs are equal, so a later build can reuse it.
+    """
+
+    inputs: tuple[object, ...]
+    manifest: UnitContributionManifestWire
+
+
+@dataclass(frozen=True, slots=True)
 class BuildRequest:
     """All runtime inputs required to materialize one build/watch stage tree."""
 
@@ -95,6 +107,8 @@ class BuildRequest:
     seed_stage_removals: tuple[str, ...] = ()
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = ()
     build_cache: BuildCache | None = None
+    # What the build of ``seed_stage_root`` normalized, by unit id.
+    normalized_units: Mapping[str, NormalizedUnitManifest] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,3 +133,4 @@ class BuildRunOutcome:
     manifest: StageManifestV1
     worker_count: int
     built_unit_ids: tuple[str, ...]
+    normalized_units: Mapping[str, NormalizedUnitManifest] = field(default_factory=dict)

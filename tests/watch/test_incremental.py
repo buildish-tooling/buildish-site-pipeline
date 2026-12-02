@@ -180,6 +180,59 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(build_exit_code, 0)
         self.assertEqual(watch_snapshot, build_snapshot)
 
+    def test_edit_cycles_normalize_only_rebuilt_units(self) -> None:
+        from buildish_site_pipeline.staging import aggregates
+
+        normalized_unit_ids: list[list[str]] = []
+        original_normalize = aggregates._normalize_unit_manifest  # noqa: SLF001
+
+        def _recording_normalize(**kwargs):
+            normalized_unit_ids[-1].append(kwargs["manifest"].unit_id)
+            return original_normalize(**kwargs)
+
+        original_load = aggregates._load_unit_contribution_manifests  # noqa: SLF001
+
+        def _recording_load(**kwargs):
+            normalized_unit_ids.append([])
+            return original_load(**kwargs)
+
+        with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
+            watched_file = workspace_root / "components/operator/docs/index.md"
+
+            def _edit(text):
+                def _mutate():
+                    watched_file.write_text(text, encoding="utf-8")
+                    return (watched_file,)
+
+                return _mutate
+
+            with (
+                unittest.mock.patch.object(aggregates, "_normalize_unit_manifest", side_effect=_recording_normalize),
+                unittest.mock.patch.object(aggregates, "_load_unit_contribution_manifests", side_effect=_recording_load),
+            ):
+                watch_snapshot = _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[
+                        (True, _edit("first edit\n")),
+                        (False, ()),
+                        (True, _edit("second edit\n")),
+                        (False, None),
+                    ],
+                )
+            build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
+
+        self.assertEqual(build_exit_code, 0)
+        self.assertEqual(watch_snapshot, build_snapshot)
+        # Cycle 1 normalizes every unit; a startup re-run may follow, since
+        # the workspace was written just before watch started.
+        self.assertEqual(
+            sorted(normalized_unit_ids[0]), ["component:spark", "component:spark-operator"]
+        )
+        self.assertIn(len(normalized_unit_ids), (3, 4))
+        self.assertEqual(
+            normalized_unit_ids[-2:], [["component:spark-operator"], ["component:spark-operator"]]
+        )
+
     def test_provider_snapshot_edit_matches_fresh_clean_build(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:
             _expand_workspace_for_multiple_owned_units(workspace_root)

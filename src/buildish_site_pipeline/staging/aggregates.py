@@ -109,7 +109,7 @@ from .release_designations import build_release_designations
 from .page_provenance import UnitPageSources, build_page_source_index, page_source_provenance
 from .public_safety import public_source_path, sanitize_public_diagnostics
 from .publication_paths import public_path_for_context, target_id_for_context, publishes_family_path
-from .types import EffectiveBuildPlan, WorkRootLayout
+from .types import EffectiveBuildPlan, NormalizedUnitManifest, WorkRootLayout
 from .worker_protocol import (
     StagedPageContributionWire,
     UnitContributionManifestWire,
@@ -131,11 +131,15 @@ def finalize_pages_and_write_aggregates(
     owned_units: tuple[OwnedUnit, ...] | None = None,
     claims: tuple[DestinationClaim, ...] | None = None,
     build_cache: BuildCache | None = None,
+    previously_normalized: Mapping[str, NormalizedUnitManifest] | None = None,
+    normalized_units: dict[str, NormalizedUnitManifest] | None = None,
 ) -> StageManifestV1:
     """Finalize worker outputs into public aggregates plus coordinator metadata.
 
     ``claims`` are the validated destination claims this build was staged
     against; without them, they are collected and validated here.
+    ``previously_normalized`` holds what the build of the seed stage
+    normalized; ``normalized_units`` receives what this build normalized.
     """
 
     current_units = owned_units if owned_units is not None else build_owned_units(build_plan)
@@ -145,6 +149,8 @@ def finalize_pages_and_write_aggregates(
         worker_results=worker_results,
         retained_unit_manifests=retained_unit_manifests,
         owned_units=current_units,
+        previously_normalized=previously_normalized or {},
+        normalized_units=normalized_units,
     )
     page_contributions = tuple(
         page for manifest in unit_contribution_manifests for page in manifest.pages
@@ -1287,6 +1293,8 @@ def _load_unit_contribution_manifests(
     worker_results: tuple[WorkerResultWire, ...],
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...],
     owned_units: tuple[OwnedUnit, ...] | None = None,
+    previously_normalized: Mapping[str, NormalizedUnitManifest] | None = None,
+    normalized_units: dict[str, NormalizedUnitManifest] | None = None,
 ) -> tuple[UnitContributionManifestWire, ...]:
     manifests: list[UnitContributionManifestWire] = []
     seen_unit_ids: set[str] = set()
@@ -1294,35 +1302,50 @@ def _load_unit_contribution_manifests(
     source_index = build_page_source_index(
         build_plan, owned_units if owned_units is not None else build_owned_units(build_plan)
     )
+
+    def normalization_inputs(unit_id: str) -> tuple[object, ...]:
+        # Everything page normalization reads besides the manifest itself.
+        return (source_index.get(unit_id), build_plan.workspace_root, frozenset(build_plan.site.sources))
+
+    def record(manifest: UnitContributionManifestWire) -> None:
+        _register_loaded_unit_manifest(seen_unit_ids=seen_unit_ids, manifest=manifest)
+        manifests.append(manifest)
+        if normalized_units is not None:
+            normalized_units[manifest.unit_id] = NormalizedUnitManifest(
+                normalization_inputs(manifest.unit_id), manifest
+            )
+
     for manifest in retained_unit_manifests:
-        normalized_manifest = _normalize_unit_manifest(
-            layout=layout,
-            build_plan=build_plan,
-            source_index=source_index,
-            manifest=manifest,
+        prior = (previously_normalized or {}).get(manifest.unit_id)
+        if (
+            prior is not None
+            and prior.inputs == normalization_inputs(manifest.unit_id)
+            and prior.manifest == manifest
+        ):
+            record(prior.manifest)
+            continue
+        record(
+            _normalize_unit_manifest(
+                layout=layout,
+                build_plan=build_plan,
+                source_index=source_index,
+                manifest=manifest,
+            )
         )
-        _register_loaded_unit_manifest(
-            seen_unit_ids=seen_unit_ids,
-            manifest=normalized_manifest,
-        )
-        manifests.append(normalized_manifest)
     for result in worker_results:
         manifest_path = _validated_unit_manifest_path(layout=layout, result=result)
         if manifest_path is None:
             continue
         manifest = read_unit_manifest(manifest_path, context=sharing)
         _validate_manifest_matches_worker_result(result=result, manifest=manifest)
-        normalized_manifest = _normalize_unit_manifest(
-            layout=layout,
-            build_plan=build_plan,
-            source_index=source_index,
-            manifest=manifest,
+        record(
+            _normalize_unit_manifest(
+                layout=layout,
+                build_plan=build_plan,
+                source_index=source_index,
+                manifest=manifest,
+            )
         )
-        _register_loaded_unit_manifest(
-            seen_unit_ids=seen_unit_ids,
-            manifest=normalized_manifest,
-        )
-        manifests.append(normalized_manifest)
     return tuple(manifests)
 
 

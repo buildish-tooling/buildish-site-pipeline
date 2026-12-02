@@ -50,6 +50,7 @@ from .types import (
     BuildRequest,
     BuildRunOutcome,
     EffectiveBuildPlan,
+    NormalizedUnitManifest,
     StageDestination,
     WorkRootLayout,
 )
@@ -90,6 +91,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
         worker_results, built_unit_ids = _run_owned_units(
             request=request, layout=layout, units=units
         )
+        normalized_units: dict[str, NormalizedUnitManifest] = {}
         manifest = build_stage_manifest(
             layout=layout,
             command=request.command,
@@ -101,6 +103,8 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             owned_units=units,
             claims=claims,
             build_cache=request.build_cache,
+            previously_normalized=request.normalized_units,
+            normalized_units=normalized_units,
         )
         return BuildRunOutcome(
             command=request.command,
@@ -108,6 +112,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             manifest=manifest,
             worker_count=request.operator_policy.normalized_pool_size(),
             built_unit_ids=built_unit_ids,
+            normalized_units=normalized_units,
         )
     except Exception:
         remove_work_root(layout)

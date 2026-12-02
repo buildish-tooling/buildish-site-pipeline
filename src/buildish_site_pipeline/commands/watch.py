@@ -24,7 +24,7 @@ import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import logging
 from pathlib import Path
 from types import FrameType
@@ -71,6 +71,7 @@ from buildish_site_pipeline.staging.publication import (
 from buildish_site_pipeline.staging.types import (
     BuildRequest,
     EffectiveBuildPlan,
+    NormalizedUnitManifest,
     StageDestination,
 )
 from buildish_site_pipeline.staging.worker_protocol import (
@@ -133,6 +134,8 @@ class TrustedStageState:
     manifest_path: Path
     manifest: StageManifestV1
     incremental_state: RetainedStageIncrementalState | None
+    # What the build that published this stage normalized, by unit id.
+    normalized_units: Mapping[str, NormalizedUnitManifest] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -686,6 +689,11 @@ def _run_watch_cycle(
                 seed_stage_removals=build_selection.seed_stage_removals,
                 retained_unit_manifests=build_selection.retained_unit_manifests,
                 build_cache=build_cache,
+                normalized_units=(
+                    trusted_stage.normalized_units
+                    if trusted_stage is not None and build_selection.seed_stage_root is not None
+                    else {}
+                ),
             ),
         )
         # Incremental cycles stage only some units; keep the other units' entries.
@@ -727,6 +735,8 @@ def _run_watch_cycle(
         shutil.rmtree(cycle_root, ignore_errors=True)
 
     next_trusted_stage = _load_trusted_stage(publication.stage_root)
+    if next_trusted_stage is not None:
+        next_trusted_stage = _with_normalized_units(next_trusted_stage, build_outcome.normalized_units)
     if next_trusted_stage is None:
         return _failed_cycle_outcome(
             profile=invocation.profile,
@@ -1096,6 +1106,38 @@ def _load_trusted_stage(stage_root: Path) -> TrustedStageState | None:
         incremental_state=load_retained_stage_incremental_state(
             stage_root=normalized_stage_root, manifest=manifest
         ),
+    )
+
+
+def _with_normalized_units(
+    trusted_stage: TrustedStageState,
+    normalized_units: Mapping[str, NormalizedUnitManifest],
+) -> TrustedStageState:
+    """Attach what the build normalized, sharing it with the reloaded stage state.
+
+    Unit records reloaded from the published stage that equal the build's
+    records are replaced by them, so one copy of each stays in memory.
+    """
+
+    incremental_state = trusted_stage.incremental_state
+    if incremental_state is None:
+        return replace(trusted_stage, normalized_units=normalized_units)
+    units = tuple(
+        normalized.manifest
+        if (normalized := normalized_units.get(unit.unit_id)) is not None
+        and normalized.manifest == unit
+        else unit
+        for unit in incremental_state.unit_contributions.units
+    )
+    return replace(
+        trusted_stage,
+        incremental_state=replace(
+            incremental_state,
+            unit_contributions=incremental_state.unit_contributions.model_copy(
+                update={"units": units}
+            ),
+        ),
+        normalized_units=normalized_units,
     )
 
 

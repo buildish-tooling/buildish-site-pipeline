@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from buildish_site_pipeline.build_cache import BuildCache
@@ -48,6 +49,7 @@ def build_stage_manifest(
     build_cache: BuildCache | None = None,
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
+    seed_stage_root: Path | None = None,
 ) -> StageManifestV1:
     """Write all aggregate data files and emit the stage manifest last."""
 
@@ -64,4 +66,5 @@ def build_stage_manifest(
         build_cache=build_cache,
         previous_memo=previous_memo,
         memo=memo,
+        seed_stage_root=seed_stage_root,
     )

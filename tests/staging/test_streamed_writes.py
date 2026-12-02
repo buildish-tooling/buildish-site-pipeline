@@ -18,14 +18,18 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.staging.aggregates import (
+    _file_identity,
     _items_chunks,
     _persisted_unit_contributions_chunks,
+    _previous_unit_contributions,
     _serialize_item,
 )
+from buildish_site_pipeline.staging.types import RememberedUnitContributionsText
 from buildish_site_pipeline.staging.file_writes import write_utf8_text_chunks
 from buildish_site_pipeline.staging.incremental_metadata import PersistedUnitContributionsV1
 from buildish_site_pipeline.staging.worker_protocol import (
@@ -61,6 +65,52 @@ class StreamedWriteTests(unittest.TestCase):
         self.assertTrue(write_utf8_text_chunks(self.path, ["b\n"]))
         self.assertEqual(self.path.read_text(encoding="utf-8"), "b\n")
         self.assertEqual(sorted(path.name for path in self.path.parent.iterdir()), ["file.json"])
+
+    def test_unit_contributions_reuse_previous_unit_texts_by_byte_range(self) -> None:
+        units = (
+            UnitContributionManifestWire(unit_id="component:a", pages=(_page("a", title="Ärger"),)),
+            UnitContributionManifestWire(unit_id="component:b", pages=(_page("b"), _page("c", title="Ünïcode"))),
+        )
+        seed_root = self.path.parent.parent / "seed"
+        stage_relative_path = "data/_pipeline/unit-contributions.json"
+        path = seed_root / stage_relative_path
+        ranges: dict[str, tuple[object, int, int]] = {}
+        write_utf8_text_chunks(path, _persisted_unit_contributions_chunks(units, ranges=ranges))
+        expected = "".join(_persisted_unit_contributions_chunks(units))
+        self.assertEqual(path.read_text(encoding="utf-8"), expected)
+        written = path.read_bytes()
+        for unit in units:
+            _, start, end = ranges[unit.unit_id]
+            self.assertEqual(written[start:end].decode("utf-8"), _serialize_item(unit, indent="    "))
+
+        remembered = RememberedUnitContributionsText(stage_relative_path, _file_identity(path), ranges)
+        # One unit is new; the other reuses its text without serializing it.
+        replaced = UnitContributionManifestWire(unit_id="component:a", pages=(_page("a", title="Neu"),))
+        current = (replaced, units[1])
+        serialized: list[str] = []
+        from buildish_site_pipeline.staging import aggregates
+
+        def counting(item, *, indent):
+            serialized.append(item.unit_id)
+            return _serialize_item(item, indent=indent)
+
+        with (
+            unittest.mock.patch.object(aggregates, "_serialize_item", side_effect=counting),
+            _previous_unit_contributions(
+                remembered, seed_stage_root=seed_root, stage_relative_path=stage_relative_path
+            ) as previous,
+        ):
+            self.assertIsNotNone(previous)
+            reused = "".join(_persisted_unit_contributions_chunks(current, previous=previous))
+        self.assertEqual(reused, "".join(_persisted_unit_contributions_chunks(current)))
+        self.assertEqual(serialized, ["component:a"])
+
+        # A file that is no longer the one written is not used.
+        path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+        with _previous_unit_contributions(
+            remembered, seed_stage_root=seed_root, stage_relative_path=stage_relative_path
+        ) as previous:
+            self.assertIsNone(previous)
 
     def test_failure_while_producing_chunks_leaves_the_file_untouched(self) -> None:
         write_utf8_text_chunks(self.path, ["old\n"])

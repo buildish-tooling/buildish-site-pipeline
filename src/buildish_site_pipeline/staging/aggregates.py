@@ -32,14 +32,18 @@ metadata instead of burying it in ad hoc coordinator logic.
 
 from __future__ import annotations
 
+import os
+import stat
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.cli.errors import StageIntegrityError
+from buildish_site_pipeline.path_trust import path_resolves_through_symlink
 from buildish_site_pipeline.models.emitted.release_designations import ReleaseDesignations
 from buildish_site_pipeline.models.emitted.aggregates import (
     ArtifactsDataEntry,
@@ -110,7 +114,13 @@ from .release_designations import build_release_designations
 from .page_provenance import UnitPageSources, build_page_source_index, page_source_provenance
 from .public_safety import public_source_path, sanitize_public_diagnostics
 from .publication_paths import public_path_for_context, target_id_for_context, publishes_family_path
-from .types import BuildMemo, EffectiveBuildPlan, NormalizedUnitManifest, WorkRootLayout
+from .types import (
+    BuildMemo,
+    EffectiveBuildPlan,
+    NormalizedUnitManifest,
+    RememberedUnitContributionsText,
+    WorkRootLayout,
+)
 from .worker_protocol import (
     StagedPageContributionWire,
     UnitContributionManifestWire,
@@ -134,6 +144,7 @@ def finalize_pages_and_write_aggregates(
     build_cache: BuildCache | None = None,
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
+    seed_stage_root: Path | None = None,
 ) -> StageManifestV1:
     """Finalize worker outputs into public aggregates plus coordinator metadata.
 
@@ -191,6 +202,7 @@ def finalize_pages_and_write_aggregates(
         release_designations=release_designations,
         previous_memo=previous_memo,
         memo=memo,
+        seed_stage_root=seed_stage_root,
     )
     manifest = StageManifestV1(
         schema_version=1,
@@ -312,6 +324,7 @@ def _write_aggregate_files(
     release_designations: Mapping[tuple[str, str], ReleaseDesignations],
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
+    seed_stage_root: Path | None = None,
 ) -> StageDataFiles:
     """Write renderer-facing aggregates first, then private coordinator indexes."""
 
@@ -430,10 +443,23 @@ def _write_aggregate_files(
             aggregate_dependencies_path.relative_to(layout.next_stage_root)
         ),
     )
-    write_utf8_text_chunks(
-        unit_contributions_path,
-        _persisted_unit_contributions_chunks(unit_contribution_manifests),
-    )
+    stage_relative_unit_contributions = unit_contributions_path.relative_to(layout.next_stage_root).as_posix()
+    ranges: dict[str, tuple[object, int, int]] = {}
+    with _previous_unit_contributions(
+        previous_memo.unit_contributions_text if previous_memo is not None else None,
+        seed_stage_root=seed_stage_root,
+        stage_relative_path=stage_relative_unit_contributions,
+    ) as previous:
+        write_utf8_text_chunks(
+            unit_contributions_path,
+            _persisted_unit_contributions_chunks(
+                unit_contribution_manifests, previous=previous, ranges=ranges
+            ),
+        )
+    if memo is not None:
+        memo.unit_contributions_text = RememberedUnitContributionsText(
+            stage_relative_unit_contributions, _file_identity(unit_contributions_path), ranges
+        )
     output_ownership = build_output_ownership_map(units=owned_units, data_files=data_files)
     _write_json_file(output_ownership_path, output_ownership)
     aggregate_dependencies = build_aggregate_dependency_map(units=owned_units, data_files=data_files)
@@ -1605,10 +1631,82 @@ def _items_chunks(items: Iterable[Any]) -> Iterator[str]:
     yield "\n  ]\n}\n"
 
 
+class _PreviousUnitTexts:
+    """Units' serialized records in the unit contributions file of the seed stage."""
+
+    def __init__(self, handle: BinaryIO, ranges: Mapping[str, tuple[object, int, int]]) -> None:
+        self._handle = handle
+        self._ranges = ranges
+
+    def text(self, unit: UnitContributionManifestWire) -> str | None:
+        """Return the unit's text when this record was serialized there."""
+
+        prior = self._ranges.get(unit.unit_id)
+        if prior is None or prior[0] is not unit:
+            return None
+        self._handle.seek(prior[1])
+        data = self._handle.read(prior[2] - prior[1])
+        return data.decode("utf-8") if len(data) == prior[2] - prior[1] else None
+
+
+@contextmanager
+def _previous_unit_contributions(
+    remembered: RememberedUnitContributionsText | None,
+    *,
+    seed_stage_root: Path | None,
+    stage_relative_path: str,
+) -> Iterator[_PreviousUnitTexts | None]:
+    """Open the seed stage's unit contributions file when it is still the file
+    the previous build wrote, with the same name and status."""
+
+    if (
+        remembered is None
+        or seed_stage_root is None
+        or remembered.stage_relative_path != stage_relative_path
+    ):
+        yield None
+        return
+    path = seed_stage_root / stage_relative_path
+    try:
+        handle = path.open("rb")
+    except OSError:
+        yield None
+        return
+    with handle:
+        try:
+            status = os.fstat(handle.fileno())
+        except OSError:
+            yield None
+            return
+        if (
+            not stat.S_ISREG(status.st_mode)
+            or _status_identity(status) != remembered.file_status
+            or path_resolves_through_symlink(path)
+        ):
+            yield None
+            return
+        yield _PreviousUnitTexts(handle, remembered.ranges)
+
+
+def _file_identity(path: Path) -> tuple[int, int, int, int]:
+    return _status_identity(path.stat())
+
+
+def _status_identity(status: os.stat_result) -> tuple[int, int, int, int]:
+    return (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
+
+
 def _persisted_unit_contributions_chunks(
     units: tuple[UnitContributionManifestWire, ...],
+    *,
+    previous: _PreviousUnitTexts | None = None,
+    ranges: dict[str, tuple[object, int, int]] | None = None,
 ) -> Iterator[str]:
-    """The indented model dump of ``PersistedUnitContributionsV1``, one unit at a time."""
+    """The indented model dump of ``PersistedUnitContributionsV1``, one unit at a time.
+
+    A unit whose record ``previous`` holds reuses that text. ``ranges``
+    receives each unit's record and byte range in the output.
+    """
 
     skeleton = PersistedUnitContributionsV1(units=()).model_dump_json(
         indent=2, exclude_none=True, by_alias=True
@@ -1617,11 +1715,21 @@ def _persisted_unit_contributions_chunks(
     if not units or not empty_units:
         yield _json_model_text(PersistedUnitContributionsV1(units=units)) + "\n"
         return
-    yield head + '"units": [\n'
+    opening = head + '"units": [\n'
+    position = len(opening.encode("utf-8"))
+    yield opening
     separator = ""
     for unit in units:
         yield separator
-        yield _serialize_item(unit, indent="    ")
+        position += len(separator)
+        text = previous.text(unit) if previous is not None else None
+        if text is None:
+            text = _serialize_item(unit, indent="    ")
+        size = len(text) if text.isascii() else len(text.encode("utf-8"))
+        if ranges is not None:
+            ranges[unit.unit_id] = (unit, position, position + size)
+        yield text
+        position += size
         separator = ",\n"
     yield "\n  ]" + tail + "\n"
 

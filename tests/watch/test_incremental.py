@@ -198,6 +198,7 @@ class WatchIncrementalTests(unittest.TestCase):
             normalized_unit_ids.append([])
             finalized_components.append([])
             indexed_components.append(set())
+            serialized_units.append([])
             return original_load(**kwargs)
 
         indexed_components: list[set[str]] = []
@@ -206,6 +207,14 @@ class WatchIncrementalTests(unittest.TestCase):
         def _recording_index(build_plan, pages):
             indexed_components[-1].update(page.component_slug for page in pages)
             return original_index(build_plan, pages)
+
+        serialized_units: list[list[str]] = []
+        original_serialize = aggregates._serialize_item  # noqa: SLF001
+
+        def _recording_serialize(item, *, indent):
+            if hasattr(item, "unit_id") and hasattr(item, "pages"):
+                serialized_units[-1].append(item.unit_id)
+            return original_serialize(item, indent=indent)
 
         finalized_components: list[list[str]] = []
         original_finalize = aggregates.finalize_staged_page
@@ -244,6 +253,7 @@ class WatchIncrementalTests(unittest.TestCase):
                 unittest.mock.patch.object(aggregates, "_load_unit_contribution_manifests", side_effect=_recording_load),
                 unittest.mock.patch.object(aggregates, "finalize_staged_page", side_effect=_recording_finalize),
                 unittest.mock.patch.object(aggregates, "_iter_content_index_entries", side_effect=_recording_index),
+                unittest.mock.patch.object(aggregates, "_serialize_item", side_effect=_recording_serialize),
             ):
                 watch_snapshot = _run_watch_then_snapshot(
                     workspace_root=workspace_root,
@@ -277,6 +287,8 @@ class WatchIncrementalTests(unittest.TestCase):
             self.assertEqual(set(finalized), {"spark-operator"})
         self.assertEqual(indexed_components[0], {"spark", "spark-operator"})
         self.assertEqual(indexed_components[-2:], [{"spark-operator"}, {"spark-operator"}])
+        self.assertEqual(sorted(serialized_units[0]), ["component:spark", "component:spark-operator"])
+        self.assertEqual(serialized_units[-2:], [["component:spark-operator"], ["component:spark-operator"]])
 
     def test_published_state_kept_in_memory_equals_the_state_loaded_from_the_stage(self) -> None:
         from buildish_site_pipeline.commands import watch

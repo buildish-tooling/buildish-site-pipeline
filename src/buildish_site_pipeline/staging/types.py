@@ -114,6 +114,24 @@ class BuildMemo:
     content_index_texts: dict[str, tuple[object, str]] = field(default_factory=dict)
     # The incremental metadata the build wrote to its stage.
     incremental_state: RetainedStageIncrementalState | None = None
+    # Where each unit's serialized record is in the stage's unit
+    # contributions file, as the build wrote it.
+    unit_contributions_text: RememberedUnitContributionsText | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedUnitContributionsText:
+    """The unit contributions file a build wrote, and each unit's text in it.
+
+    ``file_status`` is the file's device, inode, size and modification time
+    right after it was written; stage files are replaced, never written in
+    place, so a file with that status still holds the same bytes. Each unit's
+    range is in bytes, together with the record it serializes.
+    """
+
+    stage_relative_path: str
+    file_status: tuple[int, int, int, int]
+    ranges: Mapping[str, tuple[object, int, int]]
 
 
 @dataclass(frozen=True, slots=True)

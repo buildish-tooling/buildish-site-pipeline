@@ -108,6 +108,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             build_cache=request.build_cache,
             previous_memo=request.previous_memo,
             memo=memo,
+            seed_stage_root=request.seed_stage_root,
         )
         return BuildRunOutcome(
             command=request.command,

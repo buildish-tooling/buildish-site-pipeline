@@ -32,7 +32,9 @@ from buildish_site_pipeline.staging.types import EffectiveBuildPlan
 
 _WATCH_DEBOUNCE_MS = 250
 _WATCH_STEP_MS = 50
-_WATCH_RUST_TIMEOUT_MS = 250
+# A dirty set is complete once a read times out without changes, so this
+# timeout is the quiet period every rebuild waits for after the last change.
+_WATCH_RUST_TIMEOUT_MS = 50
 # Covers coarse file-system timestamps and the kernel's coarse clock.
 _CHANGE_TIME_MARGIN_NS = 2_000_000_000
 

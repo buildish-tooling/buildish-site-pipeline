@@ -87,6 +87,7 @@ def run_build(invocation: BuildInvocation) -> CommandResult:
         provider_snapshot=loaded_inputs.provider_snapshot,
         stage_root=invocation.layout.stage_root,
         build_cache=build_cache,
+        claims=evaluation.artifacts.destination_claims,
     )
     build_cache.save()
     report = build_stage_run_report(

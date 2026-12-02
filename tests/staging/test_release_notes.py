@@ -31,6 +31,7 @@ from buildish_site_pipeline.staging.page_provenance import (
     build_page_source_index,
     page_source_provenance,
 )
+from buildish_site_pipeline.evaluation import phases
 from buildish_site_pipeline.staging import aggregates, coordinator, destination_claims
 from buildish_site_pipeline.staging.spec_builder import build_context_wire
 from buildish_site_pipeline.staging.worker_protocol import StagedPageContributionWire
@@ -281,6 +282,7 @@ class ReleaseNotesStagingTests(unittest.TestCase):
                 mock.patch("os.scandir", counting_scandir),
                 mock.patch.object(destination_claims, "normalize_public_path", counting_normalize),
                 mock.patch.object(destination_claims, "validate_destination_claims", counting_validate),
+                mock.patch.object(phases, "validate_destination_claims", counting_validate),
                 mock.patch.object(coordinator, "validate_destination_claims", counting_validate),
                 mock.patch.object(aggregates, "validate_destination_claims", counting_validate),
             ):

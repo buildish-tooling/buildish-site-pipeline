@@ -1132,6 +1132,7 @@ class WatchInternalTests(unittest.TestCase):
                 stage_gate=SimpleNamespace(allowed=True),
                 build_plan=build_plan,
                 diagnostics=(),
+                artifacts=SimpleNamespace(destination_claims=None),
             )
             loaded_inputs = SimpleNamespace(
                 snapshot_inputs=(), provider_snapshot_paths=(),
@@ -1189,6 +1190,7 @@ class WatchInternalTests(unittest.TestCase):
                 stage_gate=SimpleNamespace(allowed=True),
                 build_plan=build_plan,
                 diagnostics=(),
+                artifacts=SimpleNamespace(destination_claims=None),
             )
             loaded_inputs = SimpleNamespace(
                 snapshot_inputs=(), provider_snapshot_paths=(),

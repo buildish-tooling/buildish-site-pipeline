@@ -22,7 +22,11 @@ from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.planning.types import PlanningEvaluation
 from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.models.enums import DiagnosticSeverity
-from buildish_site_pipeline.staging.destination_claims import collect_destination_claims, validate_destination_claims
+from buildish_site_pipeline.staging.destination_claims import (
+    DestinationClaim,
+    collect_destination_claims,
+    validate_destination_claims,
+)
 
 from . import diagnostic_codes
 from .collector import DiagnosticCollector
@@ -52,6 +56,7 @@ def collect_evaluation_artifacts(
     phases that contribute diagnostics and reusable inventories.
     """
 
+    claims: tuple[DestinationClaim, ...] | None
     try:
         claims = collect_destination_claims(
             planning.site, planning.selected_versions.contexts,
@@ -59,6 +64,7 @@ def collect_evaluation_artifacts(
         )
         validate_destination_claims(claims)
     except StageIntegrityError as exc:
+        claims = None
         collector.add(severity=DiagnosticSeverity.ERROR, code=diagnostic_codes.PUBLICATION_OUTPUT_COLLISION, message=str(exc))
     publication_index = validate_publication(planning, collector)
     validate_references(
@@ -95,4 +101,5 @@ def collect_evaluation_artifacts(
         route_inventory=route_inventory,
         page_inventory=page_inventory,
         release_notes=release_notes,
+        destination_claims=claims,
     )

@@ -36,6 +36,7 @@ from buildish_site_pipeline.planning.types import (
     ReleaseNotesTarget,
     SelectedVersionContext,
 )
+from buildish_site_pipeline.staging.destination_claims import DestinationClaim
 from buildish_site_pipeline.staging.types import EffectiveBuildPlan
 
 
@@ -162,6 +163,8 @@ class EvaluationArtifacts:
     route_inventory: RouteInventory
     page_inventory: PageInventory
     release_notes: ReleaseNotesInventory = ReleaseNotesInventory()
+    # Validated destination claims; ``None`` when collecting or validating failed.
+    destination_claims: tuple[DestinationClaim, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

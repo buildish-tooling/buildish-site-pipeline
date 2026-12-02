@@ -54,7 +54,7 @@ from .types import (
     StageDestination,
     WorkRootLayout,
 )
-from .destination_claims import collect_destination_claims, validate_destination_claims
+from .destination_claims import DestinationClaim, collect_destination_claims, validate_destination_claims
 from .worker_entrypoint import execute_worker_spec
 from .worker_protocol import (
     WorkerResultWire,
@@ -74,10 +74,12 @@ _WORKER_PROCESS_TIMEOUT_SECONDS = 120.0
 def run_build(request: BuildRequest) -> BuildRunOutcome:
     """Materialize one private next-stage tree from one effective build plan."""
 
-    claims = collect_destination_claims(
-        request.build_plan.site, request.build_plan.selected_versions, request.build_plan.snapshot_paths
-    )
-    validate_destination_claims(claims)
+    claims = request.claims
+    if claims is None:
+        claims = collect_destination_claims(
+            request.build_plan.site, request.build_plan.selected_versions, request.build_plan.snapshot_paths
+        )
+        validate_destination_claims(claims)
     stage_root = prepare_next_stage_root(request.destination.stage_root)
     layout = create_work_root_layout(next_stage_root=stage_root)
     try:
@@ -152,6 +154,7 @@ def publish_stage(
     allow_replace_existing: bool = False,
     command: StageCommand = StageCommand.BUILD,
     build_cache: BuildCache | None = None,
+    claims: tuple[DestinationClaim, ...] | None = None,
 ) -> StagePublicationResult:
     """Build one stage tree privately and then publish it atomically."""
 
@@ -174,6 +177,7 @@ def publish_stage(
                 provider_snapshot=provider_snapshot,
                 destination=StageDestination(stage_root=temp_root),
                 build_cache=build_cache,
+                claims=claims,
             ),
         )
         publication = finalize_stage_publication(

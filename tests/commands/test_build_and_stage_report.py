@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -119,6 +120,7 @@ class BuildAndStageReportTests(unittest.TestCase):
                 stage_gate=SimpleNamespace(allowed=True),
                 build_plan=build_plan,
                 diagnostics=diagnostics,
+                artifacts=SimpleNamespace(destination_claims=()),
             )
             publication = SimpleNamespace(
                 stage_root=invocation.layout.stage_root,
@@ -167,6 +169,7 @@ class BuildAndStageReportTests(unittest.TestCase):
             provider_snapshot=provider_snapshot,
             stage_root=invocation.layout.stage_root,
             build_cache=mock.ANY,
+            claims=(),
         )
         render.assert_called_once_with("success-report")
         build_report.assert_called_once_with(
@@ -180,6 +183,31 @@ class BuildAndStageReportTests(unittest.TestCase):
             workspace_root=workspace_root,
             private_roots=(invocation.layout.work_root, invocation.layout.stage_root),
         )
+
+    def test_build_collects_destination_claims_once(self) -> None:
+        from buildish_site_pipeline.cli import _run
+        from buildish_site_pipeline.evaluation import phases
+        from buildish_site_pipeline.staging import aggregates, coordinator
+        from tests.support.workspace import _cwd, _workspace
+
+        collections: list[str] = []
+
+        def counting(module):
+            original = module.collect_destination_claims
+
+            def collect(*args, **kwargs):
+                collections.append(module.__name__.rsplit(".", 1)[-1])
+                return original(*args, **kwargs)
+
+            return mock.patch.object(module, "collect_destination_claims", side_effect=collect)
+
+        with _workspace(with_content_file=True) as workspace_root:
+            with counting(phases), counting(coordinator), counting(aggregates), _cwd(workspace_root):
+                exit_code = _run(argv=["build"], stdout=io.StringIO(), stderr=io.StringIO())
+            self.assertTrue((workspace_root / "site/.stage/manifest.json").is_file())
+
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(collections, ["phases"])
 
     def test_report_workspace_root_returns_none_without_evaluation(self) -> None:
         self.assertIsNone(_report_workspace_root(None))

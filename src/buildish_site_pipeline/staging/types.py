@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.models import ProviderSnapshotDocumentV1
@@ -39,6 +40,9 @@ from buildish_site_pipeline.planning.types import (
 from buildish_site_pipeline.staging.worker_protocol import (
     UnitContributionManifestWire,
 )
+
+if TYPE_CHECKING:
+    from buildish_site_pipeline.staging.destination_claims import DestinationClaim
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +127,9 @@ class BuildRequest:
     build_cache: BuildCache | None = None
     # The memo of the build that published ``seed_stage_root``.
     previous_memo: BuildMemo | None = None
+    # Destination claims evaluation collected and validated for this plan;
+    # without them, the build collects and validates its own.
+    claims: tuple[DestinationClaim, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

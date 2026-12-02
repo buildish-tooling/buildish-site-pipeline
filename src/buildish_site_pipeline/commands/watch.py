@@ -689,6 +689,7 @@ def _run_watch_cycle(
                 seed_stage_removals=build_selection.seed_stage_removals,
                 retained_unit_manifests=build_selection.retained_unit_manifests,
                 build_cache=build_cache,
+                claims=evaluation.artifacts.destination_claims,
                 previous_memo=(
                     trusted_stage.build_memo
                     if trusted_stage is not None and build_selection.seed_stage_root is not None

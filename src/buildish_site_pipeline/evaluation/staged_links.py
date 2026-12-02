@@ -49,9 +49,8 @@ def validate_staged_links(
     if policy is None or not policy.enabled:
         return
 
-    known_paths = {
-        _page_public_path(page, mode=policy.mode) for page in page_inventory.pages
-    }
+    page_paths = [_page_public_path(page, mode=policy.mode) for page in page_inventory.pages]
+    known_paths = set(page_paths)
     components = {component.slug: component for component in planning.site.components}
     known_paths.update(
         _normalize_public_path(
@@ -82,10 +81,13 @@ def validate_staged_links(
         if item.kind is RecordKind.RELEASED and (item.component_slug, item.artifact_key, item.version) in omitted_identities
     )
     seen_occurrences: set[tuple[str, int, str, str]] = set()
-    for page in page_inventory.pages:
+    for page, page_path in zip(page_inventory.pages, page_paths, strict=True):
+        if not page.extracted_links:
+            continue
+        base_path = _resolution_base_path(page=page, mode=policy.mode, current_path=page_path)
         for reference in page.extracted_links:
             href = reference.href
-            resolved = _resolve_link_target(page=page, href=href, policy=policy)
+            resolved = _resolve_link_target(href=href, policy=policy, base_path=base_path)
             if resolved is None or resolved in known_paths:
                 continue
             occurrence_key = (
@@ -119,7 +121,7 @@ def validate_staged_links(
                     "sourceLine": reference.source_line,
                     "sourceColumn": reference.source_column,
                     "approximateLineColumn": reference.approximate_line_column,
-                    "sourceRoute": _page_public_path(page, mode=policy.mode),
+                    "sourceRoute": page_path,
                     "href": href,
                     "resolvedPath": resolved,
                     "mode": policy.mode.value,
@@ -128,7 +130,7 @@ def validate_staged_links(
 
 
 def _resolve_link_target(
-    *, page: InventoryPage, href: str, policy: ResolvedLinkCheckPolicy
+    *, href: str, policy: ResolvedLinkCheckPolicy, base_path: str
 ) -> str | None:
     parsed = urlsplit(href.strip())
     if parsed.scheme or parsed.netloc or not parsed.path or href.startswith("#"):
@@ -142,7 +144,6 @@ def _resolve_link_target(
         if not _matches_internal_prefix(resolved, policy.internal_prefixes):
             return None
         return resolved
-    base_path = _resolution_base_path(page=page, mode=policy.mode)
     resolved = urlsplit(urljoin(f"https://buildish.invalid{base_path}", parsed.path)).path
     return _normalize_public_path(resolved)
 
@@ -169,8 +170,7 @@ def _file_html_public_path(base_public_path: str, relative_path: Path) -> str:
     return f"{normalized_base.rstrip('/')}/{html_relative}" if normalized_base != "/" else f"/{html_relative}"
 
 
-def _resolution_base_path(*, page: InventoryPage, mode: LinkCheckMode) -> str:
-    current_path = _page_public_path(page, mode=mode)
+def _resolution_base_path(*, page: InventoryPage, mode: LinkCheckMode, current_path: str) -> str:
     if mode is LinkCheckMode.DIRECTORY and _uses_directory_root_resolution(
         Path(page.routed_relative_path)
     ):

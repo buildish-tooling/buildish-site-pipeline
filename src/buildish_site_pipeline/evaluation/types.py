@@ -23,6 +23,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.models.enums import (
     CheckFailureThreshold,
     DiagnosticSeverity,
@@ -195,6 +196,8 @@ class EvaluationMemo:
     watched_roots: tuple[str, ...] = ()
     changed_paths: list[str] = field(default_factory=list)
     last_full_scan_ns: int = 0
+    # The build cache the last run used; see ``BuildCache.next_run``.
+    build_cache: BuildCache | None = None
 
     def observe_changes(self, watched_roots: tuple[Path, ...], changed_paths: tuple[Path, ...]) -> None:
         """Record changes a file watcher reported below ``watched_roots``.

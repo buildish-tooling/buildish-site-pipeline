@@ -93,6 +93,20 @@ class BuildCache:
 
         return cls(None)
 
+    def next_run(self) -> BuildCache:
+        """Return the cache for a later run in this process.
+
+        It starts from the partitions this run loaded or saved rather than
+        reading them again. Entries are keyed by what they were computed
+        from, so they stay valid; which entries a run used starts empty.
+        """
+
+        run = BuildCache(self._root)
+        if self._root is not None:
+            run._header_valid = self._header_valid
+            run._loaded = dict(self._loaded)
+        return run
+
     @property
     def enabled(self) -> bool:
         return self._root is not None

@@ -688,11 +688,16 @@ def _run_watch_cycle(
             work_root=invocation.layout.work_root,
             report_output=invocation.report_request.output_path,
         )
-        build_cache = open_build_cache(
-            work_root=invocation.layout.work_root,
-            profile=invocation.profile,
-            use_cache=invocation.use_cache,
+        build_cache = (
+            evaluation_memo.build_cache.next_run()
+            if evaluation_memo.build_cache is not None
+            else open_build_cache(
+                work_root=invocation.layout.work_root,
+                profile=invocation.profile,
+                use_cache=invocation.use_cache,
+            )
         )
+        evaluation_memo.build_cache = build_cache
         evaluation = run_evaluation(
             request=EvaluationRequest(
                 mode=EvaluationMode.WATCH,

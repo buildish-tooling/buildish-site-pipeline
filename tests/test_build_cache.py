@@ -89,6 +89,37 @@ class BuildCacheTests(unittest.TestCase):
         self.assertEqual(reread.get("comp", "scan", "kept"), 2)
         self.assertEqual(reread.get("comp", "scan", "new"), 3)
 
+    def test_next_run_starts_from_loaded_partitions_with_no_entries_used(self) -> None:
+        self._saved({("comp", "scan", "old"): 1, ("comp", "scan", "kept"): 2})
+        first = BuildCache(self.root)
+        self.assertEqual(first.get("comp", "scan", "kept"), 2)
+        first.put("other", "scan", "new", 3)
+        first.save(complete=True)
+
+        second = first.next_run()
+        with mock.patch.object(BuildCache, "_read_partition", side_effect=AssertionError("read again")):
+            self.assertEqual(second.get("comp", "scan", "kept"), 2)
+            self.assertEqual(second.get("other", "scan", "new"), 3)
+        self.assertIsNone(second.get("comp", "scan", "old"))
+        second.save(complete=True)
+
+        # Only what the later run used is kept.
+        reread = BuildCache(self.root)
+        self.assertIsNone(reread.get("comp", "scan", "old"))
+        self.assertEqual((reread.get("comp", "scan", "kept"), reread.get("other", "scan", "new")), (2, 3))
+        self.assertFalse(BuildCache.disabled().next_run().enabled)
+
+    def test_next_run_after_a_header_change_reads_partitions_saved_since(self) -> None:
+        with mock.patch.object(build_cache, "CACHE_MODEL_VERSION", build_cache.CACHE_MODEL_VERSION + 1):
+            self._saved({("comp", "scan", "k"): 1})
+        first = BuildCache(self.root)
+        self.assertIsNone(first.get("comp", "scan", "k"))
+        first.put("comp", "scan", "k", 2)
+        first.save(complete=True)
+        self._saved({("comp", "scan", "k"): 2, ("late", "scan", "k"): 4}, complete=False)
+
+        self.assertEqual(first.next_run().get("late", "scan", "k"), 4)
+
     def test_complete_save_keeps_layers_the_run_did_not_use(self) -> None:
         self._saved({("comp", "scan", "old"): 1, ("comp", "frontMatter", "page"): 2})
         cache = BuildCache(self.root)

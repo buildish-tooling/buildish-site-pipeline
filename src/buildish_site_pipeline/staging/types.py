@@ -92,6 +92,20 @@ class NormalizedUnitManifest:
     manifest: UnitContributionManifestWire
 
 
+@dataclass(slots=True)
+class BuildMemo:
+    """What a build derived that a later build seeded from its stage can reuse.
+
+    A build fills in its own memo while it runs. A later build reads it only
+    when seeded from the stage that build published.
+    """
+
+    normalized_units: dict[str, NormalizedUnitManifest] = field(default_factory=dict)
+    # Inputs of each finalized page's front matter besides its contribution.
+    component_front_matter: Mapping[str, object] = field(default_factory=dict)
+    translations: Mapping[tuple[str, str | None, str], object] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True)
 class BuildRequest:
     """All runtime inputs required to materialize one build/watch stage tree."""
@@ -107,8 +121,8 @@ class BuildRequest:
     seed_stage_removals: tuple[str, ...] = ()
     retained_unit_manifests: tuple[UnitContributionManifestWire, ...] = ()
     build_cache: BuildCache | None = None
-    # What the build of ``seed_stage_root`` normalized, by unit id.
-    normalized_units: Mapping[str, NormalizedUnitManifest] = field(default_factory=dict)
+    # The memo of the build that published ``seed_stage_root``.
+    previous_memo: BuildMemo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,4 +147,4 @@ class BuildRunOutcome:
     manifest: StageManifestV1
     worker_count: int
     built_unit_ids: tuple[str, ...]
-    normalized_units: Mapping[str, NormalizedUnitManifest] = field(default_factory=dict)
+    memo: BuildMemo = field(default_factory=BuildMemo)

@@ -109,7 +109,7 @@ from .release_designations import build_release_designations
 from .page_provenance import UnitPageSources, build_page_source_index, page_source_provenance
 from .public_safety import public_source_path, sanitize_public_diagnostics
 from .publication_paths import public_path_for_context, target_id_for_context, publishes_family_path
-from .types import EffectiveBuildPlan, NormalizedUnitManifest, WorkRootLayout
+from .types import BuildMemo, EffectiveBuildPlan, NormalizedUnitManifest, WorkRootLayout
 from .worker_protocol import (
     StagedPageContributionWire,
     UnitContributionManifestWire,
@@ -131,15 +131,15 @@ def finalize_pages_and_write_aggregates(
     owned_units: tuple[OwnedUnit, ...] | None = None,
     claims: tuple[DestinationClaim, ...] | None = None,
     build_cache: BuildCache | None = None,
-    previously_normalized: Mapping[str, NormalizedUnitManifest] | None = None,
-    normalized_units: dict[str, NormalizedUnitManifest] | None = None,
+    previous_memo: BuildMemo | None = None,
+    memo: BuildMemo | None = None,
 ) -> StageManifestV1:
     """Finalize worker outputs into public aggregates plus coordinator metadata.
 
     ``claims`` are the validated destination claims this build was staged
     against; without them, they are collected and validated here.
-    ``previously_normalized`` holds what the build of the seed stage
-    normalized; ``normalized_units`` receives what this build normalized.
+    ``previous_memo`` is the memo of the build that published the seed
+    stage; ``memo`` receives this build's.
     """
 
     current_units = owned_units if owned_units is not None else build_owned_units(build_plan)
@@ -149,8 +149,8 @@ def finalize_pages_and_write_aggregates(
         worker_results=worker_results,
         retained_unit_manifests=retained_unit_manifests,
         owned_units=current_units,
-        previously_normalized=previously_normalized or {},
-        normalized_units=normalized_units,
+        previously_normalized=previous_memo.normalized_units if previous_memo is not None else {},
+        normalized_units=memo.normalized_units if memo is not None else None,
     )
     page_contributions = tuple(
         page for manifest in unit_contribution_manifests for page in manifest.pages
@@ -171,9 +171,12 @@ def finalize_pages_and_write_aggregates(
     }
     _finalize_staged_pages(
         layout=layout,
+        unit_contribution_manifests=unit_contribution_manifests,
         page_contributions=page_contributions,
         component_front_matter_by_slug=component_front_matter_by_slug,
         build_cache=build_cache,
+        previous_memo=previous_memo,
+        memo=memo,
     )
     data_files = _write_aggregate_files(
         layout=layout,
@@ -203,26 +206,60 @@ def finalize_pages_and_write_aggregates(
 def _finalize_staged_pages(
     *,
     layout: WorkRootLayout,
+    unit_contribution_manifests: tuple[UnitContributionManifestWire, ...],
     page_contributions: tuple[StagedPageContributionWire, ...],
     component_front_matter_by_slug: Mapping[str, PipelineComponentFrontMatter],
     build_cache: BuildCache | None,
+    previous_memo: BuildMemo | None = None,
+    memo: BuildMemo | None = None,
 ) -> None:
     translation_links = _translations_by_page(page_contributions)
-    for contribution in page_contributions:
-        staged_page_path = _normalized_stage_relative_path(
-            layout, contribution.stage_relative_path
-        )
-        finalize_staged_page(
-            staged_page_path=staged_page_path,
-            page=build_page_front_matter(
-                contribution=contribution,
-                translations=translation_links.get(_page_identity(contribution)),
-            ),
-            component=component_front_matter_by_slug.get(contribution.component_slug),
-            build_cache=build_cache,
-            cache_partition=contribution.component_slug,
-            cache_key=contribution.stage_relative_path,
-        )
+    if memo is not None:
+        memo.component_front_matter = component_front_matter_by_slug
+        memo.translations = translation_links
+    # Pages of a reused unit were seeded already finalized from the stage the
+    # previous build published; they stay as they are while the other inputs
+    # of their front matter are unchanged.
+    reused_unit_ids: set[str] = set()
+    unchanged_slugs: set[str] = set()
+    previous_translations: Mapping[tuple[str, str | None, str], object] = {}
+    if previous_memo is not None and memo is not None:
+        reused_unit_ids = {
+            unit_id
+            for unit_id, normalized in memo.normalized_units.items()
+            if (previous := previous_memo.normalized_units.get(unit_id)) is not None
+            and previous.manifest is normalized.manifest
+        }
+        unchanged_slugs = {
+            slug
+            for slug, component in component_front_matter_by_slug.items()
+            if previous_memo.component_front_matter.get(slug) == component
+        }
+        previous_translations = previous_memo.translations
+    for manifest in unit_contribution_manifests:
+        reused = manifest.unit_id in reused_unit_ids
+        for contribution in manifest.pages:
+            identity = _page_identity(contribution)
+            translations = translation_links.get(identity)
+            if (
+                reused
+                and contribution.component_slug in unchanged_slugs
+                and translations == previous_translations.get(identity)
+            ):
+                continue
+            finalize_staged_page(
+                staged_page_path=_normalized_stage_relative_path(
+                    layout, contribution.stage_relative_path
+                ),
+                page=build_page_front_matter(
+                    contribution=contribution,
+                    translations=translations,
+                ),
+                component=component_front_matter_by_slug.get(contribution.component_slug),
+                build_cache=build_cache,
+                cache_partition=contribution.component_slug,
+                cache_key=contribution.stage_relative_path,
+            )
 
 
 def _translations_by_page(

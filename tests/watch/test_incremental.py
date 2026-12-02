@@ -180,7 +180,7 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(build_exit_code, 0)
         self.assertEqual(watch_snapshot, build_snapshot)
 
-    def test_edit_cycles_normalize_only_rebuilt_units(self) -> None:
+    def test_edit_cycles_normalize_and_finalize_only_rebuilt_units(self) -> None:
         from buildish_site_pipeline.staging import aggregates
 
         normalized_unit_ids: list[list[str]] = []
@@ -194,7 +194,15 @@ class WatchIncrementalTests(unittest.TestCase):
 
         def _recording_load(**kwargs):
             normalized_unit_ids.append([])
+            finalized_components.append([])
             return original_load(**kwargs)
+
+        finalized_components: list[list[str]] = []
+        original_finalize = aggregates.finalize_staged_page
+
+        def _recording_finalize(**kwargs):
+            finalized_components[-1].append(kwargs["cache_partition"])
+            return original_finalize(**kwargs)
 
         with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
             watched_file = workspace_root / "components/operator/docs/index.md"
@@ -209,6 +217,7 @@ class WatchIncrementalTests(unittest.TestCase):
             with (
                 unittest.mock.patch.object(aggregates, "_normalize_unit_manifest", side_effect=_recording_normalize),
                 unittest.mock.patch.object(aggregates, "_load_unit_contribution_manifests", side_effect=_recording_load),
+                unittest.mock.patch.object(aggregates, "finalize_staged_page", side_effect=_recording_finalize),
             ):
                 watch_snapshot = _run_watch_then_snapshot(
                     workspace_root=workspace_root,
@@ -232,6 +241,10 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(
             normalized_unit_ids[-2:], [["component:spark-operator"], ["component:spark-operator"]]
         )
+        self.assertIn("spark", finalized_components[0])
+        for finalized in finalized_components[-2:]:
+            self.assertTrue(finalized)
+            self.assertEqual(set(finalized), {"spark-operator"})
 
     def test_provider_snapshot_edit_matches_fresh_clean_build(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:

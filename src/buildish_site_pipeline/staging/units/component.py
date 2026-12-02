@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-import shutil
+
 import frontmatter
 from buildish_site_pipeline.content_scope import context_exclusions
 from pathlib import Path
@@ -33,6 +33,7 @@ from ..front_matter import (
     public_page_url,
     stage_authored_page,
 )
+from ..file_writes import copy_file_replacing
 from ..source_tree import iter_source_tree_files
 from ..worker_protocol import (
     ContributionFileRefs,
@@ -194,7 +195,7 @@ def _stage_pages_tree(
         destination_path = destination_root / relative_path
         if not is_page_path(source_path):
             destination_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_path, destination_path)
+            copy_file_replacing(source_path, destination_path)
             files_written += 1
             continue
         locale, default_locale, routed_relative_path = detect_locale(
@@ -251,6 +252,6 @@ def _copy_tree(source_root: Path, target_root: Path, *, exclusions: tuple[str, .
     for source_path, relative_path in iter_source_tree_files(source_root=source_root, exclusions=exclusions, snapshot_paths=snapshot_paths):
         destination_path = target_root / relative_path
         destination_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, destination_path)
+        copy_file_replacing(source_path, destination_path)
         count += 1
     return count

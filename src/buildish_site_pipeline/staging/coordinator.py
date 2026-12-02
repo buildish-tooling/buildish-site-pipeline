@@ -38,6 +38,7 @@ from buildish_site_pipeline.models.emitted.planning_stage_contract import (
     StageManifestV1,
 )
 
+from .file_writes import copy_file_replacing
 from .manifest_builder import build_stage_manifest
 from .ownership import OwnedUnit, build_owned_units
 from .publication import (
@@ -237,10 +238,41 @@ def _run_owned_units(
     )
 
 
+class _StageFileLinker:
+    """``copytree`` copy function that hard-links each seed file.
+
+    Seeding links instead of copying: every stage write replaces a file
+    instead of writing into it, so a link never changes the seed. After the
+    first failed link, for example across file systems or on one without
+    hard links, the remaining files are copied.
+    """
+
+    def __init__(self) -> None:
+        self._link = True
+
+    def __call__(self, source: str, destination: str) -> None:
+        if self._link:
+            try:
+                os.link(source, destination)
+                return
+            except FileExistsError:
+                Path(destination).unlink()
+                try:
+                    os.link(source, destination)
+                    return
+                except OSError:
+                    self._link = False
+            except OSError:
+                self._link = False
+        copy_file_replacing(Path(source), Path(destination))
+
+
 def _seed_next_stage_root(
     *, candidate_stage_root: Path, seed_stage_root: Path, removals: tuple[str, ...]
 ) -> None:
-    shutil.copytree(seed_stage_root, candidate_stage_root, dirs_exist_ok=True)
+    shutil.copytree(
+        seed_stage_root, candidate_stage_root, copy_function=_StageFileLinker(), dirs_exist_ok=True
+    )
     normalized_candidate_root = candidate_stage_root.resolve(strict=False)
     for stage_relative_path in removals:
         target_path = (candidate_stage_root / Path(stage_relative_path)).resolve(

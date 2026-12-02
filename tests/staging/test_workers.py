@@ -480,6 +480,47 @@ class StagingWorkerTests(unittest.TestCase):
                     removals=("../outside.txt",),
                 )
 
+    def test_seed_next_stage_root_links_files_and_copies_when_linking_fails(self) -> None:
+        from buildish_site_pipeline.staging import coordinator
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            seed_stage_root = Path(tempdir) / "seed"
+            (seed_stage_root / "nested").mkdir(parents=True)
+            for name in ("a.txt", "b.txt", "nested/c.txt"):
+                (seed_stage_root / name).write_text(name, encoding="utf-8")
+
+            linked = Path(tempdir) / "linked"
+            _seed_next_stage_root(candidate_stage_root=linked, seed_stage_root=seed_stage_root, removals=())
+            for name in ("a.txt", "b.txt", "nested/c.txt"):
+                self.assertTrue((linked / name).samefile(seed_stage_root / name))
+
+            link_calls: list[str] = []
+
+            def failing_link(source, destination):
+                link_calls.append(destination)
+                raise OSError("no hard links here")
+
+            copied = Path(tempdir) / "copied"
+            with mock.patch.object(coordinator.os, "link", side_effect=failing_link):
+                _seed_next_stage_root(candidate_stage_root=copied, seed_stage_root=seed_stage_root, removals=())
+            # After the first failure, the remaining files are copied without trying to link.
+            self.assertEqual(len(link_calls), 1)
+            for name in ("a.txt", "b.txt", "nested/c.txt"):
+                self.assertEqual((copied / name).read_text(encoding="utf-8"), name)
+                self.assertFalse((copied / name).samefile(seed_stage_root / name))
+
+    def test_unit_copies_replace_linked_destinations(self) -> None:
+        from buildish_site_pipeline.staging.file_writes import copy_file_replacing
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            (root / "source.txt").write_text("new", encoding="utf-8")
+            (root / "published.txt").write_text("old", encoding="utf-8")
+            (root / "candidate.txt").hardlink_to(root / "published.txt")
+            copy_file_replacing(root / "source.txt", root / "candidate.txt")
+            self.assertEqual((root / "candidate.txt").read_text(encoding="utf-8"), "new")
+            self.assertEqual((root / "published.txt").read_text(encoding="utf-8"), "old")
+
     def test_run_worker_subprocess_rejects_exit_failures_and_malformed_json(self) -> None:
         spec = WorkerSpecWire(
             unit_id="spark",

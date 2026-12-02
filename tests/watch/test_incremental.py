@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import io
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 import unittest.mock
 import yaml
 import frontmatter
@@ -215,8 +217,23 @@ class WatchIncrementalTests(unittest.TestCase):
         with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
             watched_file = workspace_root / "components/operator/docs/index.md"
 
+            # Before each edit, every published stage file is linked aside. The
+            # next cycle seeds by hard links, so a write into a seeded file
+            # instead of replacing it would show up here.
+            published_files: dict[Path, bytes] = {}
+            holding = tempfile.TemporaryDirectory(dir=workspace_root.parent)
+            self.addCleanup(holding.cleanup)
+            holding_root = Path(holding.name)
+
             def _edit(text):
                 def _mutate():
+                    stage_root = workspace_root / "site/.stage"
+                    for path in stage_root.rglob("*"):
+                        if path.is_file():
+                            held = holding_root / str(len(published_files))
+                            held.parent.mkdir(exist_ok=True)
+                            held.hardlink_to(path)
+                            published_files[held] = path.read_bytes()
                     watched_file.write_text(text, encoding="utf-8")
                     return (watched_file,)
 
@@ -239,8 +256,12 @@ class WatchIncrementalTests(unittest.TestCase):
                 )
             build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
 
+            changed_published = [held for held, content in published_files.items() if held.read_bytes() != content]
+
         self.assertEqual(build_exit_code, 0)
         self.assertEqual(watch_snapshot, build_snapshot)
+        self.assertTrue(published_files)
+        self.assertEqual(changed_published, [])
         # Cycle 1 normalizes every unit; a startup re-run may follow, since
         # the workspace was written just before watch started.
         self.assertEqual(

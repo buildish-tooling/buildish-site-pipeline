@@ -16,10 +16,11 @@
 
 from __future__ import annotations
 
-import shutil
+
 from pathlib import Path
 
 from ..front_matter import is_page_path, stage_authored_page
+from ..file_writes import copy_file_replacing
 from ..source_tree import iter_source_tree_files
 from ..worker_protocol import (
     ContributionFileRefs,
@@ -47,7 +48,7 @@ def run_site_pages_unit(spec: WorkerSpecWire) -> WorkerResultWire:
             page_files_written += 1
         else:
             destination_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source_path, destination_path)
+            copy_file_replacing(source_path, destination_path)
         files_written += 1
     return WorkerResultWire(
         unit_id=spec.unit_id,

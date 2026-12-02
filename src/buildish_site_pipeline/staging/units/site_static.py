@@ -16,9 +16,10 @@
 
 from __future__ import annotations
 
-import shutil
+
 from pathlib import Path
 
+from ..file_writes import copy_file_replacing
 from ..source_tree import iter_source_tree_files
 from ..worker_protocol import WorkerOutputStats, WorkerResultWire, WorkerSpecWire
 
@@ -63,6 +64,6 @@ def _copy_tree(source_root: Path, target_root: Path, *, snapshot_paths: tuple[st
     for source_path, relative_path in iter_source_tree_files(source_root=source_root, snapshot_paths=snapshot_paths):
         destination_path = target_root / relative_path
         destination_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, destination_path)
+        copy_file_replacing(source_path, destination_path)
         count += 1
     return count

@@ -18,10 +18,23 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import filecmp
+import shutil
 from pathlib import Path
 import tempfile
 
 from buildish_site_pipeline.cli.errors import StageIntegrityError
+
+
+def copy_file_replacing(source: Path, destination: Path) -> None:
+    """Copy ``source`` to a new file at ``destination``.
+
+    An existing destination is unlinked first: a seeded stage file may be
+    a hard link shared with the published stage, which copying over it
+    would change as well.
+    """
+
+    destination.unlink(missing_ok=True)
+    shutil.copy2(source, destination)
 
 
 def write_utf8_text_file(path: Path, text: str) -> bool:

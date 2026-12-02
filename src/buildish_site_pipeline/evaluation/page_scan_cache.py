@@ -35,15 +35,32 @@ SCAN_LAYER = "scan"
 def scan_page_text_cached(text: str, *, suffix: str, cache: BuildCache, partition: str) -> PageScanRecord:
     """Return the page's scan record, from the cache when possible."""
 
+    return scan_page_text_keyed(text, suffix=suffix, cache=cache, partition=partition)[1]
+
+
+def scan_page_text_keyed(
+    text: str, *, suffix: str, cache: BuildCache, partition: str
+) -> tuple[str | None, PageScanRecord]:
+    """Return the page's cache key, ``None`` without a cache, and its scan record."""
+
     if not cache.enabled:
-        return scan_page_text(text, suffix=suffix)
+        return None, scan_page_text(text, suffix=suffix)
     key = scan_record_key(text, suffix=suffix)
     cached = cache.get(partition, SCAN_LAYER, key)
     record = decode_scan_record(cached) if cached is not None else None
     if record is None:
         record = scan_page_text(text, suffix=suffix)
         cache.put(partition, SCAN_LAYER, key, encode_scan_record(record))
-    return record
+    return key, record
+
+
+def reuse_scan_record(
+    record: PageScanRecord, *, key: str | None, cache: BuildCache, partition: str
+) -> None:
+    """Keep the cache entry of a record reused from memory, re-adding it if missing."""
+
+    if key is not None and not cache.touch(partition, SCAN_LAYER, key):
+        cache.put(partition, SCAN_LAYER, key, encode_scan_record(record))
 
 
 def scan_record_key(text: str, *, suffix: str) -> str:

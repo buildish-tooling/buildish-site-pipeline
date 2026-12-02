@@ -40,7 +40,7 @@ from .reference_index import validate_references
 from .release_notes import validate_release_notes
 from .routes import validate_routes
 from .staged_links import validate_staged_links
-from .types import EvaluationArtifacts
+from .types import EvaluationArtifacts, EvaluationMemo
 
 
 def collect_evaluation_artifacts(
@@ -48,6 +48,7 @@ def collect_evaluation_artifacts(
     planning: PlanningEvaluation,
     collector: DiagnosticCollector,
     build_cache: BuildCache | None = None,
+    memo: EvaluationMemo | None = None,
 ) -> EvaluationArtifacts:
     """Run the reusable validation phases and return their derived artifacts.
 
@@ -75,7 +76,7 @@ def collect_evaluation_artifacts(
     route_inventory = validate_routes(planning, publication_index, collector)
     release_notes = validate_release_notes(planning, collector)
     page_inventory = validate_page_scan(
-        planning, collector, release_notes=release_notes, build_cache=build_cache
+        planning, collector, release_notes=release_notes, build_cache=build_cache, memo=memo
     )
     if page_inventory.complete:
         validate_localization(

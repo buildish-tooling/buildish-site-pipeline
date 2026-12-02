@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import replace
 
 from buildish_site_pipeline.build_cache import SITE_PARTITION, BuildCache
@@ -46,15 +47,20 @@ from . import diagnostic_codes
 from .collector import DiagnosticCollector
 from .limits import content_index_limit
 from .link_references import extract_link_references
-from .page_scan_cache import scan_page_text_cached
+from .page_scan_cache import reuse_scan_record, scan_page_text_keyed
 from .page_scan_record import PageScanRecord
 from .types import (
+    EvaluationMemo,
     ExtractedLinkReference,
     InventoryPage,
     PageInventory,
     ReleaseNotesInventory,
+    RememberedPageScan,
     ValidatedReleaseNotes,
 )
+
+# Covers coarse file-system timestamps and the kernel's coarse clock.
+_SETTLED_NS = 2_000_000_000
 
 _PAGE_INPUT_KINDS = {
     MaterializationInputKind.SITE_PAGES,
@@ -84,8 +90,13 @@ def validate_page_scan(
     *,
     release_notes: ReleaseNotesInventory | None = None,
     build_cache: BuildCache | None = None,
+    memo: EvaluationMemo | None = None,
 ) -> PageInventory:
-    """Build the shared page inventory and emit basic authored-page diagnostics."""
+    """Build the shared page inventory and emit basic authored-page diagnostics.
+
+    With a ``memo``, a page whose file status is unchanged since an earlier
+    scan in this process reuses that scan's record instead of being read.
+    """
 
     cache = build_cache if build_cache is not None else BuildCache.disabled()
     stop_after = content_index_limit() + 1
@@ -97,6 +108,7 @@ def validate_page_scan(
                 collector=collector,
                 max_pages=stop_after - len(pages),
                 cache=cache,
+                remembered=memo.page_scans if memo is not None else None,
             )
         )
         if len(pages) >= stop_after:
@@ -209,6 +221,7 @@ def _scan_page_root(
     collector: DiagnosticCollector,
     max_pages: int,
     cache: BuildCache,
+    remembered: dict[str, RememberedPageScan] | None = None,
 ) -> list[InventoryPage]:
     if max_pages <= 0:
         return []
@@ -279,6 +292,7 @@ def _scan_page_root(
                                 context=context,
                                 collector=collector,
                                 cache=cache,
+                                remembered=remembered,
                             )
                         )
                         if len(pages) >= max_pages:
@@ -308,7 +322,34 @@ def _scan_page_file(
     context: _PageRootContext,
     collector: DiagnosticCollector,
     cache: BuildCache,
+    remembered: dict[str, RememberedPageScan] | None = None,
 ) -> InventoryPage:
+    partition = context.component_slug or SITE_PARTITION
+    path = str(entry)
+    file_status: tuple[int, ...] | None = None
+    if remembered is not None:
+        try:
+            status = entry.stat()
+        except OSError:
+            pass
+        else:
+            file_status = (
+                status.st_dev,
+                status.st_ino,
+                status.st_size,
+                status.st_mtime_ns,
+                status.st_ctime_ns,
+            )
+            prior = remembered.get(path)
+            if prior is not None and prior.file_status == file_status:
+                reuse_scan_record(prior.record, key=prior.cache_key, cache=cache, partition=partition)
+                return _scanned_page(
+                    record=prior.record,
+                    entry=entry,
+                    relative_path=relative_path,
+                    context=context,
+                    collector=collector,
+                )
     try:
         text = entry.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -328,12 +369,37 @@ def _scan_page_file(
             extracted_links=(),
         )
 
-    record = scan_page_text_cached(
+    cache_key, record = scan_page_text_keyed(
         text,
         suffix=entry.suffix,
         cache=cache,
-        partition=context.component_slug or SITE_PARTITION,
+        partition=partition,
     )
+    # A file changed within the timestamp granularity could change again
+    # without changing its status, so only settled files are remembered.
+    if (
+        remembered is not None
+        and file_status is not None
+        and time.time_ns() - max(file_status[3], file_status[4]) > _SETTLED_NS
+    ):
+        remembered[path] = RememberedPageScan(file_status, cache_key, record)
+    return _scanned_page(
+        record=record,
+        entry=entry,
+        relative_path=relative_path,
+        context=context,
+        collector=collector,
+    )
+
+
+def _scanned_page(
+    *,
+    record: PageScanRecord,
+    entry: Path,
+    relative_path: str,
+    context: _PageRootContext,
+    collector: DiagnosticCollector,
+) -> InventoryPage:
     _add_record_diagnostics(
         record=record,
         relative_path=relative_path,

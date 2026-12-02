@@ -37,6 +37,7 @@ from buildish_site_pipeline.evaluation import (
     EvaluationResult,
     run_evaluation,
 )
+from buildish_site_pipeline.evaluation.types import EvaluationMemo
 from buildish_site_pipeline.models import (
     DocumentFormat,
     PipelineDiagnosticEntry,
@@ -136,6 +137,8 @@ class TrustedStageState:
     incremental_state: RetainedStageIncrementalState | None
     # The memo of the build that published this stage, when this process ran it.
     build_memo: BuildMemo | None = None
+    # Shared by the evaluations of this process; see ``EvaluationMemo``.
+    evaluation_memo: EvaluationMemo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -597,6 +600,11 @@ def _run_watch_cycle(
             work_root=invocation.layout.work_root,
             report_output=invocation.report_request.output_path,
         )
+        evaluation_memo = (
+            trusted_stage.evaluation_memo
+            if trusted_stage is not None and trusted_stage.evaluation_memo is not None
+            else EvaluationMemo()
+        )
         build_cache = open_build_cache(
             work_root=invocation.layout.work_root,
             profile=invocation.profile,
@@ -609,6 +617,7 @@ def _run_watch_cycle(
             ),
             planning=planning,
             build_cache=build_cache,
+            memo=evaluation_memo,
         )
         build_cache.save()
     except (InvocationError, SitePipelineCliError, PlanningInputFailure) as exc:
@@ -737,7 +746,10 @@ def _run_watch_cycle(
 
     next_trusted_stage = _load_trusted_stage(publication.stage_root)
     if next_trusted_stage is not None:
-        next_trusted_stage = _with_build_memo(next_trusted_stage, build_outcome.memo)
+        next_trusted_stage = replace(
+            _with_build_memo(next_trusted_stage, build_outcome.memo),
+            evaluation_memo=evaluation_memo,
+        )
     if next_trusted_stage is None:
         return _failed_cycle_outcome(
             profile=invocation.profile,

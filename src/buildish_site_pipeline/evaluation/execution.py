@@ -26,6 +26,7 @@ from .collector import DiagnosticCollector
 from .phases import collect_evaluation_artifacts
 from .summary import build_check_summary, build_run_status
 from .types import (
+    EvaluationMemo,
     EvaluationRequest,
     EvaluationResult,
     StageReadinessResult,
@@ -39,11 +40,13 @@ def run_evaluation(
     request: EvaluationRequest,
     planning: PlanningEvaluation,
     build_cache: BuildCache | None = None,
+    memo: EvaluationMemo | None = None,
 ) -> EvaluationResult:
     """Run the shared contextual validation pipeline.
 
     A ``build_cache`` supplies and collects per-page results; the caller saves
-    it once the run is done.
+    it once the run is done. A ``memo`` keeps results across evaluations in
+    one process.
     """
 
     build_plan_result = planning.build_plan_result
@@ -51,7 +54,9 @@ def run_evaluation(
     collector.extend(planning.diagnostics)
     if planning.watch_plan is not None:
         collector.extend(planning.watch_plan.diagnostics)
-    artifacts = collect_evaluation_artifacts(planning=planning, collector=collector, build_cache=build_cache)
+    artifacts = collect_evaluation_artifacts(
+        planning=planning, collector=collector, build_cache=build_cache, memo=memo
+    )
     if build_cache is not None and not artifacts.page_inventory.complete:
         build_cache.mark_partial()
     if build_plan_result.candidate is None:

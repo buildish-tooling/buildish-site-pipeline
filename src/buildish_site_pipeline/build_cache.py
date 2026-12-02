@@ -117,6 +117,21 @@ class BuildCache:
             case _:
                 return None
 
+    def touch(self, partition: str, layer: str, key: str) -> bool:
+        """Mark an entry used without decoding it; return whether it exists.
+
+        For callers that kept the decoded value from an earlier read.
+        """
+
+        if self._root is None:
+            return False
+        self._used_layers.add(layer)
+        line = self._partition(partition).get((layer, key))
+        if line is None:
+            return False
+        self._used.setdefault(partition, {})[(layer, key)] = line
+        return True
+
     def put(self, partition: str, layer: str, key: str, value: _JsonValue) -> None:
         """Record a value computed in this run."""
 

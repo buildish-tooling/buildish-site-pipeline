@@ -26,7 +26,10 @@ from unittest import mock
 
 from buildish_site_pipeline.evaluation.collector import DiagnosticCollector
 from buildish_site_pipeline.evaluation.localization import validate_localization
+from buildish_site_pipeline.build_cache import BuildCache
 from buildish_site_pipeline.evaluation import page_scan
+from buildish_site_pipeline.evaluation.page_scan_cache import SCAN_LAYER
+from buildish_site_pipeline.evaluation.types import EvaluationMemo
 from buildish_site_pipeline.evaluation.page_scan import validate_page_scan
 from buildish_site_pipeline.evaluation.types import (
     ExtractedLinkReference,
@@ -332,6 +335,52 @@ class LocalizationAndPageScanTests(unittest.TestCase):
 
         self.assertEqual(scanned.pages, ())
         self.assertEqual([entry.code for entry in collector.build()], ["page-read-failed"])
+
+    def test_validate_page_scan_memo_reuses_settled_unchanged_pages(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            docs_root = Path(temp_dir) / "docs"
+            docs_root.mkdir()
+            (docs_root / "a.md").write_text("[a](../b/)\n", encoding="utf-8")
+            (docs_root / "b.md").write_text("[b](../a/)\n", encoding="utf-8")
+            planning = self._planning(self._local_input(docs_root))
+            memo = EvaluationMemo()
+            cache_root = Path(temp_dir) / "cache"
+            read_names: list[str] = []
+            original_read_text = Path.read_text
+
+            def counting_read_text(path, *args, **kwargs):
+                if path.parent == docs_root:
+                    read_names.append(path.name)
+                return original_read_text(path, *args, **kwargs)
+
+            def scan() -> tuple[tuple[str, ...], ...]:
+                # Each scan opens and completely saves its own cache, as a cycle does.
+                read_names.clear()
+                cache = BuildCache(cache_root)
+                with mock.patch.object(Path, "read_text", counting_read_text):
+                    scanned = validate_page_scan(planning, DiagnosticCollector(), build_cache=cache, memo=memo)
+                cache.save()
+                return tuple(tuple(link.href for link in page.extracted_links) for page in scanned.pages)
+
+            # Files changed within the settling time are read again.
+            self.assertEqual(scan(), (("../b/",), ("../a/",)))
+            self.assertEqual(memo.page_scans, {})
+            with mock.patch.object(page_scan, "_SETTLED_NS", 0):
+                self.assertEqual(scan(), (("../b/",), ("../a/",)))
+                self.assertEqual(sorted(read_names), ["a.md", "b.md"])
+                self.assertEqual(len(memo.page_scans), 2)
+
+                self.assertEqual(scan(), (("../b/",), ("../a/",)))
+                self.assertEqual(read_names, [])
+
+                (docs_root / "b.md").write_text("[c](../c/)\n", encoding="utf-8")
+                self.assertEqual(scan(), (("../b/",), ("../c/",)))
+                self.assertEqual(read_names, ["b.md"])
+
+            # Reused records keep their cache entries in a complete save.
+            reloaded = BuildCache(cache_root)
+            for remembered in memo.page_scans.values():
+                self.assertIsNotNone(reloaded.get("spark", SCAN_LAYER, remembered.cache_key))
 
     def test_validate_page_scan_accepts_empty_front_matter_blocks(self) -> None:
         collector = DiagnosticCollector()

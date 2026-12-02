@@ -16,10 +16,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from buildish_site_pipeline.models.enums import (
     CheckFailureThreshold,
@@ -38,6 +38,9 @@ from buildish_site_pipeline.planning.types import (
 )
 from buildish_site_pipeline.staging.destination_claims import DestinationClaim
 from buildish_site_pipeline.staging.types import EffectiveBuildPlan
+
+if TYPE_CHECKING:
+    from .page_scan_record import PageScanRecord
 
 
 class EvaluationMode(StrEnum):
@@ -153,6 +156,27 @@ class ReleaseNotesInventory:
     """Release-notes files that passed plan-time validation."""
 
     items: tuple[ValidatedReleaseNotes, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedPageScan:
+    """A page's scan record and the file status it was read with."""
+
+    file_status: tuple[int, ...]
+    cache_key: str | None
+    record: PageScanRecord
+
+
+@dataclass(slots=True)
+class EvaluationMemo:
+    """What one evaluation derived that a later one in the same process can reuse.
+
+    Every entry stays valid for the inputs it is keyed by, so a memo can be
+    shared across evaluations, including failed ones.
+    """
+
+    # Scan records by page path.
+    page_scans: dict[str, RememberedPageScan] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

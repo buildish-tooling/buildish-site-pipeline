@@ -34,7 +34,13 @@ from buildish_site_pipeline.staging.publication_paths import public_path_for_con
 
 from . import diagnostic_codes
 from .collector import DiagnosticCollector
-from .types import ExtractedLinkReference, InventoryPage, PageInventory
+from .types import (
+    EvaluationMemo,
+    ExtractedLinkReference,
+    InventoryPage,
+    PageInventory,
+    RememberedLinkChecks,
+)
 
 
 def validate_staged_links(
@@ -42,8 +48,13 @@ def validate_staged_links(
     planning: PlanningEvaluation,
     page_inventory: PageInventory,
     collector: DiagnosticCollector,
+    memo: EvaluationMemo | None = None,
 ) -> None:
-    """Warn when authored internal page links do not resolve to any known page route."""
+    """Warn when authored internal page links do not resolve to any known page route.
+
+    With a ``memo``, a page whose links, route base, known routes and check
+    settings equal an earlier check's reuses that check's findings.
+    """
 
     policy = planning.site.link_checks
     if policy is None or not policy.enabled:
@@ -80,53 +91,98 @@ def validate_staged_links(
         for item in planning.desired_versions
         if item.kind is RecordKind.RELEASED and (item.component_slug, item.artifact_key, item.version) in omitted_identities
     )
+    settings = (policy, omitted_roots, planning.profile)
+    frozen_known_paths = frozenset(known_paths)
+    previous = memo.link_checks if memo is not None else None
+    if previous is not None and (previous.known_paths != frozen_known_paths or previous.settings != settings):
+        previous = None
+    remembered = RememberedLinkChecks(frozen_known_paths, settings) if memo is not None else None
     seen_occurrences: set[tuple[str, int, str, str]] = set()
     for page, page_path in zip(page_inventory.pages, page_paths, strict=True):
         if not page.extracted_links:
             continue
         base_path = _resolution_base_path(page=page, mode=policy.mode, current_path=page_path)
-        for reference in page.extracted_links:
-            href = reference.href
-            resolved = _resolve_link_target(href=href, policy=policy, base_path=base_path)
-            if resolved is None or resolved in known_paths:
-                continue
-            occurrence_key = (
-                str(page.source_path.resolve(strict=False)),
-                reference.occurrence_index,
-                href,
-                resolved,
+        page_key = (page.input_id, page.relative_path)
+        prior = previous.pages.get(page_key) if previous is not None else None
+        if prior is not None and prior[0] is page.extracted_links and prior[1] == base_path:
+            findings = prior[2]
+        else:
+            findings = _missing_link_findings(
+                page=page,
+                page_path=page_path,
+                base_path=base_path,
+                known_paths=known_paths,
+                policy=policy,
+                local_omission_roots=omitted_roots if planning.profile.value == "local" else (),
             )
+        if remembered is not None:
+            remembered.pages[page_key] = (page.extracted_links, base_path, findings)
+        for occurrence_key, fields in findings:
             if occurrence_key in seen_occurrences:
                 continue
             seen_occurrences.add(occurrence_key)
-            local_omission = planning.profile.value == "local" and any(
-                _within_omitted_route(resolved, root) for root in omitted_roots
-            )
-            collector.add(
-                severity=DiagnosticSeverity.INFO
-                if local_omission
-                else DiagnosticSeverity.WARNING,
-                code=diagnostic_codes.PAGE_LINK_TARGET_MISSING,
-                message=(
-                    f"{_diagnostic_source_location(page.relative_path, reference)}: "
-                    f"internal page link {href!r} resolves to missing staged page {resolved}"
-                ),
-                component_slug=page.component_slug,
-                artifact_key=page.artifact_key,
-                details={
-                    "inputId": page.input_id,
-                    "sourcePath": str(page.source_path),
-                    "sourceRelativePath": page.relative_path,
-                    "occurrenceIndex": reference.occurrence_index,
-                    "sourceLine": reference.source_line,
-                    "sourceColumn": reference.source_column,
-                    "approximateLineColumn": reference.approximate_line_column,
-                    "sourceRoute": page_path,
-                    "href": href,
-                    "resolvedPath": resolved,
-                    "mode": policy.mode.value,
+            collector.add(**fields)  # type: ignore[arg-type]
+    if memo is not None:
+        memo.link_checks = remembered
+
+
+def _missing_link_findings(
+    *,
+    page: InventoryPage,
+    page_path: str,
+    base_path: str,
+    known_paths: set[str],
+    policy: ResolvedLinkCheckPolicy,
+    local_omission_roots: tuple[str, ...],
+) -> tuple[tuple[tuple[str, int, str, str], dict[str, object]], ...]:
+    """Return each missing link's deduplication key and diagnostic fields."""
+
+    findings: list[tuple[tuple[str, int, str, str], dict[str, object]]] = []
+    for reference in page.extracted_links:
+        href = reference.href
+        resolved = _resolve_link_target(href=href, policy=policy, base_path=base_path)
+        if resolved is None or resolved in known_paths:
+            continue
+        occurrence_key = (
+            str(page.source_path.resolve(strict=False)),
+            reference.occurrence_index,
+            href,
+            resolved,
+        )
+        local_omission = any(
+            _within_omitted_route(resolved, root) for root in local_omission_roots
+        )
+        findings.append(
+            (
+                occurrence_key,
+                {
+                    "severity": DiagnosticSeverity.INFO
+                    if local_omission
+                    else DiagnosticSeverity.WARNING,
+                    "code": diagnostic_codes.PAGE_LINK_TARGET_MISSING,
+                    "message": (
+                        f"{_diagnostic_source_location(page.relative_path, reference)}: "
+                        f"internal page link {href!r} resolves to missing staged page {resolved}"
+                    ),
+                    "component_slug": page.component_slug,
+                    "artifact_key": page.artifact_key,
+                    "details": {
+                        "inputId": page.input_id,
+                        "sourcePath": str(page.source_path),
+                        "sourceRelativePath": page.relative_path,
+                        "occurrenceIndex": reference.occurrence_index,
+                        "sourceLine": reference.source_line,
+                        "sourceColumn": reference.source_column,
+                        "approximateLineColumn": reference.approximate_line_column,
+                        "sourceRoute": page_path,
+                        "href": href,
+                        "resolvedPath": resolved,
+                        "mode": policy.mode.value,
+                    },
                 },
             )
+        )
+    return tuple(findings)
 
 
 def _resolve_link_target(

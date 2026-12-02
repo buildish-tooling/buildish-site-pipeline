@@ -88,6 +88,7 @@ def collect_evaluation_artifacts(
             planning=planning,
             page_inventory=page_inventory,
             collector=collector,
+            memo=memo,
         )
     validate_providers(planning, collector)
     validate_inputs(planning, collector)

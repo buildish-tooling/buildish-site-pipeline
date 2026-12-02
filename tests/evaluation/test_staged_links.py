@@ -104,6 +104,47 @@ class StagedLinksTests(unittest.TestCase):
             "index.md:1:27: internal page link 'missing/' resolves to missing staged page /missing",
         )
 
+    def test_memo_replays_findings_until_links_or_routes_change(self) -> None:
+        from buildish_site_pipeline.evaluation import staged_links
+        from buildish_site_pipeline.evaluation.types import EvaluationMemo
+
+        planning = self._planning(mode=LinkCheckMode.DIRECTORY, check_root_absolute=False)
+        index = self._page("index.md", "[Guide](guide/) [Missing](missing/)")
+        guide = self._page("guide.md", "[Index](../)")
+        memo = EvaluationMemo()
+        checked_pages: list[str] = []
+        original = staged_links._missing_link_findings  # noqa: SLF001
+
+        def recording(**kwargs):
+            checked_pages.append(kwargs["page"].relative_path)
+            return original(**kwargs)
+
+        def check(*pages: InventoryPage) -> list[str]:
+            checked_pages.clear()
+            collector = DiagnosticCollector()
+            with patch.object(staged_links, "_missing_link_findings", side_effect=recording):
+                validate_staged_links(
+                    planning=planning,
+                    page_inventory=PageInventory(pages=pages),
+                    collector=collector,
+                    memo=memo,
+                )
+            return [entry.details["resolvedPath"] for entry in collector.build()]
+
+        self.assertEqual(check(index, guide), ["/missing"])
+        self.assertEqual(sorted(checked_pages), ["guide.md", "index.md"])
+        self.assertEqual(check(index, guide), ["/missing"])
+        self.assertEqual(checked_pages, [])
+
+        # Changed links are checked again; equal but new link objects count as changed.
+        edited = self._page("index.md", "[Guide](guide/) [Gone](gone/)")
+        self.assertEqual(check(edited, guide), ["/gone"])
+        self.assertEqual(checked_pages, ["index.md"])
+
+        # A changed route set checks every page again.
+        self.assertEqual(check(edited, guide, self._page("gone.md", "")), [])
+        self.assertEqual(sorted(checked_pages), ["guide.md", "index.md"])
+
     def test_file_html_mode_resolves_html_links(self) -> None:
         collector = DiagnosticCollector()
         planning = self._planning(

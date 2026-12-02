@@ -177,6 +177,21 @@ class EvaluationMemo:
 
     # Scan records by page path.
     page_scans: dict[str, RememberedPageScan] = field(default_factory=dict)
+    link_checks: RememberedLinkChecks | None = None
+
+
+@dataclass(slots=True)
+class RememberedLinkChecks:
+    """Missing-link findings per page for one set of known routes and settings."""
+
+    known_paths: frozenset[str]
+    settings: tuple[object, ...]
+    # By page input id and relative path: the page's links, its resolution
+    # base, and each finding's deduplication key and diagnostic fields.
+    pages: dict[
+        tuple[str, str],
+        tuple[tuple[ExtractedLinkReference, ...], str, tuple[tuple[tuple[str, int, str, str], dict[str, object]], ...]],
+    ] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

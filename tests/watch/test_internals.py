@@ -80,6 +80,7 @@ from buildish_site_pipeline.models.emitted.planning_stage_contract import (
     StageRunSummary,
 )
 from buildish_site_pipeline.planning import evaluate_planning
+from buildish_site_pipeline.staging.types import BuildMemo
 from buildish_site_pipeline.staging.ownership import build_owned_units
 from tests.support.staging import _expand_workspace_for_multiple_owned_units
 from tests.support.workspace import _cwd, _workspace
@@ -1200,8 +1201,10 @@ class WatchInternalTests(unittest.TestCase):
                 catalog_path=workspace_root / "site/catalog.yaml",
                 provider_snapshot_path=workspace_root / "provider-snapshot.json",
             )
+            # Without recorded incremental metadata, the published stage is loaded.
             build_outcome = SimpleNamespace(
                 layout=SimpleNamespace(next_stage_root=workspace_root / "site/.stage.next"),
+                memo=BuildMemo(),
             )
             publication = SimpleNamespace(stage_root=workspace_root / "site/.stage", manifest_path=workspace_root / "site/.stage/manifest.json")
             expected_outcome = SimpleNamespace(report=_watch_report(cycle=5), trusted_stage=None, watch_roots=(workspace_root,))

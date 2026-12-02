@@ -100,6 +100,7 @@ from .front_matter import (
 )
 from .incremental_metadata import (
     PersistedUnitContributionsV1,
+    RetainedStageIncrementalState,
     build_aggregate_dependency_map,
     build_output_ownership_map,
 )
@@ -433,14 +434,16 @@ def _write_aggregate_files(
         unit_contributions_path,
         _persisted_unit_contributions_chunks(unit_contribution_manifests),
     )
-    _write_json_file(
-        output_ownership_path,
-        build_output_ownership_map(units=owned_units, data_files=data_files),
-    )
-    _write_json_file(
-        aggregate_dependencies_path,
-        build_aggregate_dependency_map(units=owned_units, data_files=data_files),
-    )
+    output_ownership = build_output_ownership_map(units=owned_units, data_files=data_files)
+    _write_json_file(output_ownership_path, output_ownership)
+    aggregate_dependencies = build_aggregate_dependency_map(units=owned_units, data_files=data_files)
+    _write_json_file(aggregate_dependencies_path, aggregate_dependencies)
+    if memo is not None:
+        memo.incremental_state = RetainedStageIncrementalState(
+            unit_contributions=PersistedUnitContributionsV1(units=unit_contribution_manifests),
+            output_ownership=output_ownership,
+            aggregate_dependencies=aggregate_dependencies,
+        )
     return data_files
 
 

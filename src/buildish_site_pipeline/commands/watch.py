@@ -74,6 +74,7 @@ from buildish_site_pipeline.staging.types import (
     BuildRequest,
     EffectiveBuildPlan,
     BuildMemo,
+    BuildRunOutcome,
     StageDestination,
 )
 from buildish_site_pipeline.staging.worker_protocol import (
@@ -773,12 +774,9 @@ def _run_watch_cycle(
             cleanup_after_publication(build_outcome)
         shutil.rmtree(cycle_root, ignore_errors=True)
 
-    next_trusted_stage = _load_trusted_stage(publication.stage_root)
+    next_trusted_stage = _published_trusted_stage(publication.stage_root, build_outcome)
     if next_trusted_stage is not None:
-        next_trusted_stage = replace(
-            _with_build_memo(next_trusted_stage, build_outcome.memo),
-            evaluation_memo=evaluation_memo,
-        )
+        next_trusted_stage = replace(next_trusted_stage, evaluation_memo=evaluation_memo)
     if next_trusted_stage is None:
         return _failed_cycle_outcome(
             profile=invocation.profile,
@@ -1148,6 +1146,29 @@ def _load_trusted_stage(stage_root: Path) -> TrustedStageState | None:
         incremental_state=load_retained_stage_incremental_state(
             stage_root=normalized_stage_root, manifest=manifest
         ),
+    )
+
+
+def _published_trusted_stage(stage_root: Path, build_outcome: BuildRunOutcome) -> TrustedStageState | None:
+    """Return the trusted state of a stage this process just published.
+
+    The build's own manifest and incremental metadata are what it wrote to
+    the stage, and publication validated the tree before swapping it in, so
+    they are used without reading the stage back. A build that recorded no
+    incremental metadata falls back to loading the stage.
+    """
+
+    memo = build_outcome.memo
+    if memo.incremental_state is None:
+        loaded = _load_trusted_stage(stage_root)
+        return _with_build_memo(loaded, memo) if loaded is not None else None
+    normalized_stage_root = stage_root.resolve(strict=False)
+    return TrustedStageState(
+        stage_root=normalized_stage_root,
+        manifest_path=normalized_stage_root / "manifest.json",
+        manifest=build_outcome.manifest,
+        incremental_state=memo.incremental_state,
+        build_memo=memo,
     )
 
 

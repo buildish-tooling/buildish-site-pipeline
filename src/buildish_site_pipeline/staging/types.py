@@ -43,6 +43,7 @@ from buildish_site_pipeline.staging.worker_protocol import (
 
 if TYPE_CHECKING:
     from buildish_site_pipeline.staging.destination_claims import DestinationClaim
+    from buildish_site_pipeline.staging.incremental_metadata import RetainedStageIncrementalState
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +112,8 @@ class BuildMemo:
     # Each unit's serialized content index entries, with the manifest they
     # were serialized from.
     content_index_texts: dict[str, tuple[object, str]] = field(default_factory=dict)
+    # The incremental metadata the build wrote to its stage.
+    incremental_state: RetainedStageIncrementalState | None = None
 
 
 @dataclass(frozen=True, slots=True)

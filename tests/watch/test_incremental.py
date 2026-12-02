@@ -278,6 +278,48 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(indexed_components[0], {"spark", "spark-operator"})
         self.assertEqual(indexed_components[-2:], [{"spark-operator"}, {"spark-operator"}])
 
+    def test_published_state_kept_in_memory_equals_the_state_loaded_from_the_stage(self) -> None:
+        from buildish_site_pipeline.commands import watch
+
+        compared: list[str] = []
+        original = watch._published_trusted_stage  # noqa: SLF001
+
+        def _comparing(stage_root, build_outcome):
+            kept = original(stage_root, build_outcome)
+            loaded = watch._load_trusted_stage(stage_root)  # noqa: SLF001
+            self.assertIsNotNone(kept)
+            self.assertIsNotNone(loaded)
+            self.assertIsNotNone(build_outcome.memo.incremental_state)
+            self.assertEqual(kept.stage_root, loaded.stage_root)
+            self.assertEqual(kept.manifest_path, loaded.manifest_path)
+            self.assertEqual(kept.manifest, loaded.manifest)
+            self.assertEqual(kept.incremental_state, loaded.incremental_state)
+            compared.append(str(stage_root))
+            return kept
+
+        with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
+            watched_file = workspace_root / "components/operator/docs/index.md"
+
+            def _edit(text):
+                def _mutate():
+                    watched_file.write_text(text, encoding="utf-8")
+                    return (watched_file,)
+
+                return _mutate
+
+            with unittest.mock.patch.object(watch, "_published_trusted_stage", side_effect=_comparing):
+                _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[
+                        (True, _edit("first edit\n")),
+                        (False, ()),
+                        (True, _edit("second edit\n")),
+                        (False, None),
+                    ],
+                )
+
+        self.assertGreaterEqual(len(compared), 3)
+
     def test_watch_freezes_the_heap_between_cycles_and_unfreezes_on_return(self) -> None:
         import gc
 

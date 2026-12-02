@@ -40,7 +40,7 @@ from buildish_site_pipeline.models.emitted.planning_stage_contract import (
 
 from .file_writes import copy_file_replacing
 from .manifest_builder import build_stage_manifest
-from .ownership import OwnedUnit, build_owned_units
+from .ownership import OwnedUnit, OwnedUnitKind, build_owned_units
 from .publication import (
     StagePublicationResult,
     finalize_stage_publication,
@@ -53,6 +53,7 @@ from .types import (
     EffectiveBuildPlan,
     BuildMemo,
     StageDestination,
+    StagedPageReuse,
     WorkRootLayout,
 )
 from .destination_claims import DestinationClaim, collect_destination_claims, validate_destination_claims
@@ -91,8 +92,9 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
                 removals=request.seed_stage_removals,
             )
         units = build_owned_units(request.build_plan)
+        page_reuse: dict[str, StagedPageReuse] = {}
         worker_results, built_unit_ids = _run_owned_units(
-            request=request, layout=layout, units=units
+            request=request, layout=layout, units=units, page_reuse=page_reuse
         )
         memo = BuildMemo()
         manifest = build_stage_manifest(
@@ -109,6 +111,7 @@ def run_build(request: BuildRequest) -> BuildRunOutcome:
             previous_memo=request.previous_memo,
             memo=memo,
             seed_stage_root=request.seed_stage_root,
+            page_reuse=page_reuse,
         )
         return BuildRunOutcome(
             command=request.command,
@@ -207,7 +210,15 @@ def _run_owned_units(
     request: BuildRequest,
     layout: WorkRootLayout,
     units: tuple[OwnedUnit, ...],
+    page_reuse: dict[str, StagedPageReuse] | None = None,
 ) -> tuple[tuple[WorkerResultWire, ...], tuple[str, ...]]:
+    """Run the selected units' workers.
+
+    Component units run in this process record how they staged their pages
+    in ``page_reuse``, by unit id, and may link unchanged ones from the seed
+    stage when the request allows it.
+    """
+
     if request.included_unit_ids is not None:
         units = tuple(
             unit for unit in units if unit.unit_id in request.included_unit_ids
@@ -230,13 +241,39 @@ def _run_owned_units(
 
     worker_count = min(request.operator_policy.normalized_pool_size(), len(specs))
     results = (
-        tuple(execute_worker_spec(spec) for spec in specs)
+        tuple(
+            execute_worker_spec(spec, _page_reuse_for(request, layout, spec, page_reuse))
+            for spec in specs
+        )
         if worker_count == 1
         else _run_worker_specs_in_pool(specs=specs, worker_count=worker_count)
     )
     return tuple(result.require_success() for result in results), tuple(
         spec.unit_id for spec in specs
     )
+
+
+def _page_reuse_for(
+    request: BuildRequest,
+    layout: WorkRootLayout,
+    spec: WorkerSpecWire,
+    page_reuse: dict[str, StagedPageReuse] | None,
+) -> StagedPageReuse | None:
+    if page_reuse is None or spec.unit_kind != OwnedUnitKind.COMPONENT.value:
+        return None
+    previous = request.previous_memo
+    reusable = (
+        request.reuse_staged_pages
+        and request.seed_stage_root is not None
+        and previous is not None
+    )
+    reuse = StagedPageReuse(
+        stage_root=layout.next_stage_root,
+        seed_stage_root=request.seed_stage_root if reusable else None,
+        previous=previous.staged_pages.get(spec.unit_id, {}) if reusable and previous is not None else {},
+    )
+    page_reuse[spec.unit_id] = reuse
+    return reuse
 
 
 class _StageFileLinker:

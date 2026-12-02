@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import tempfile
 import threading
 import unittest
@@ -371,6 +372,117 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(leftovers, [])
         self.assertEqual(cycle_trees, [])
         self.assertIsNone(watch._trees_to_remove)  # noqa: SLF001
+
+    def test_edit_cycles_stage_only_changed_pages_and_link_the_others(self) -> None:
+        from buildish_site_pipeline.staging import aggregates
+        from buildish_site_pipeline.staging.units import component
+
+        staged: list[list[str]] = [[]]
+        finalized: list[list[str]] = [[]]
+        original_stage = component.stage_authored_page
+        original_finalize = aggregates.finalize_staged_page
+
+        def _recording_stage(**kwargs):
+            if kwargs["source_path"].is_relative_to(docs_root):
+                staged[-1].append(kwargs["source_path"].relative_to(docs_root).as_posix())
+            return original_stage(**kwargs)
+
+        def _recording_finalize(**kwargs):
+            if kwargs["cache_partition"] == "spark-operator":
+                finalized[-1].append(kwargs["staged_page_path"].name)
+            return original_finalize(**kwargs)
+
+        with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
+            catalog_path = workspace_root / "site/catalog.yaml"
+            catalog = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+            catalog["components"][1]["localization"] = {"defaultLocale": "en", "supportedLocales": ["en", "de"]}
+            catalog_path.write_text(yaml.safe_dump(catalog), encoding="utf-8")
+            docs_root = workspace_root / "components/operator/docs"
+            pages = {
+                "guide.md": "---\ntitle: Guide\ntranslationKey: guide\n---\nGuide.\n",
+                "de/guide.md": "---\ntitle: Anleitung\ntranslationKey: guide\n---\nAnleitung.\n",
+                "a.md": "---\ntitle: A\n---\nA.\n",
+                "b.md": "---\ntitle: B\n---\nB.\n",
+            }
+            for relative_path, text in pages.items():
+                (docs_root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+                (docs_root / relative_path).write_text(text, encoding="utf-8")
+            snapshots: list[tuple[dict[str, object], dict[str, object]]] = []
+
+            def _compare_with_clean_build() -> None:
+                shutil.rmtree(workspace_root / "site/.stage-clean", ignore_errors=True)
+                # The clean build records into lists of its own.
+                staged.append([])
+                finalized.append([])
+                exit_code, clean = _run_clean_build_snapshot(workspace_root)
+                del staged[-1], finalized[-1]
+                self.assertEqual(exit_code, 0)
+                snapshots.append((_stage_snapshot_without_manifest(workspace_root / "site/.stage"), clean))
+                shutil.rmtree(workspace_root / "site/.stage-clean")
+
+            def _cycle(change):
+                def _mutate():
+                    _compare_with_clean_build()
+                    staged.append([])
+                    finalized.append([])
+                    return change()
+
+                return _mutate
+
+            def _edit_a():
+                (docs_root / "a.md").write_text("---\ntitle: A\n---\nA, edited.\n", encoding="utf-8")
+                return ((docs_root / "a.md").resolve(),)
+
+            def _retitle_translation():
+                (docs_root / "de/guide.md").write_text(
+                    "---\ntitle: Handbuch\ntranslationKey: guide\n---\nAnleitung.\n", encoding="utf-8"
+                )
+                return ((docs_root / "de/guide.md").resolve(),)
+
+            def _add_and_remove():
+                (docs_root / "c.md").write_text("---\ntitle: C\n---\nC.\n", encoding="utf-8")
+                (docs_root / "b.md").unlink()
+                return ((docs_root / "c.md").resolve(), (docs_root / "b.md").resolve())
+
+            def _add_directory():
+                (docs_root / "sub").mkdir()
+                (docs_root / "sub/d.md").write_text("---\ntitle: D\n---\nD.\n", encoding="utf-8")
+                return ((docs_root / "sub").resolve(),)
+
+            def _move_publication():
+                catalog["components"][1]["publication"]["pathSegment"] = "operator"
+                catalog_path.write_text(yaml.safe_dump(catalog), encoding="utf-8")
+                return (catalog_path.resolve(),)
+
+            changes = (_edit_a, _retitle_translation, _add_and_remove, _add_directory, _move_publication)
+            responses: list[tuple[bool, object]] = []
+            for change in changes:
+                responses.extend([(True, _cycle(change)), (False, ())])
+            responses[-1] = (False, None)
+            with (
+                unittest.mock.patch.object(component, "_SETTLED_NS", -1),
+                unittest.mock.patch.object(component, "stage_authored_page", side_effect=_recording_stage),
+                unittest.mock.patch.object(aggregates, "finalize_staged_page", side_effect=_recording_finalize),
+            ):
+                watch_snapshot = _run_watch_then_snapshot(workspace_root=workspace_root, responses=responses)
+            shutil.rmtree(workspace_root / "site/.stage-clean", ignore_errors=True)
+            build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
+
+        self.assertEqual(build_exit_code, 0)
+        self.assertEqual(watch_snapshot, build_snapshot)
+        for index, (watched, clean) in enumerate(snapshots):
+            self.assertEqual(watched, clean, f"after cycle {index}")
+        operator_pages = {"a.md", "b.md", "guide.md", "de/guide.md", "index.md"}
+        self.assertTrue(operator_pages <= set(staged[0]))
+        self.assertEqual(staged[1:4], [["a.md"], ["de/guide.md"], ["c.md"]])
+        # The English page's translation links changed with the German title.
+        self.assertEqual(sorted(finalized[2]), ["guide.md", "guide.md"])
+        self.assertEqual(finalized[1], ["a.md"])
+        # A changed directory stages every page of the unit, and so does a
+        # changed staging context.
+        unit_pages = {"a.md", "c.md", "guide.md", "de/guide.md", "index.md", "sub/d.md"}
+        self.assertTrue(unit_pages <= set(staged[4]))
+        self.assertTrue(unit_pages <= set(staged[5]))
 
     def test_edit_cycles_scan_only_reported_page_files(self) -> None:
         from buildish_site_pipeline.evaluation import page_scan

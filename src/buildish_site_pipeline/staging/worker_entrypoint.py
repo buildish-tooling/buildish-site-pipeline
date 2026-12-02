@@ -25,11 +25,17 @@ from .units import (
     run_site_pages_unit,
     run_vendor_assets_unit,
 )
+from .types import StagedPageReuse
 from .worker_protocol import WorkerResultWire, WorkerSpecWire, worker_failure_result
 
 
-def execute_worker_spec(spec: WorkerSpecWire) -> WorkerResultWire:
-    """Dispatch one worker spec and convert unexpected failures into wire results."""
+def execute_worker_spec(
+    spec: WorkerSpecWire, page_reuse: StagedPageReuse | None = None
+) -> WorkerResultWire:
+    """Dispatch one worker spec and convert unexpected failures into wire results.
+
+    ``page_reuse`` is for component units run in the coordinator's process.
+    """
 
     try:
         unit_kind = OwnedUnitKind(spec.unit_kind)
@@ -48,7 +54,7 @@ def execute_worker_spec(spec: WorkerSpecWire) -> WorkerResultWire:
             return run_site_assets_unit(spec)
         if unit_kind is OwnedUnitKind.VENDOR_ASSETS:
             return run_vendor_assets_unit(spec)
-        return run_component_unit(spec)
+        return run_component_unit(spec, page_reuse)
     except (
         Exception
     ) as exc:  # pragma: no cover - exercised through the subprocess boundary.

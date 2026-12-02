@@ -18,10 +18,13 @@ from __future__ import annotations
 
 import frontmatter
 import unittest
+import unittest.mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from buildish_site_pipeline.models.enums import RouteMode
+from buildish_site_pipeline.staging.types import RememberedStagedPage, StagedPageReuse
+from buildish_site_pipeline.staging.units import component
 from buildish_site_pipeline.staging.units.component import _copy_tree
 from buildish_site_pipeline.staging.worker_entrypoint import execute_worker_spec
 from buildish_site_pipeline.staging.worker_protocol import (
@@ -33,6 +36,89 @@ from buildish_site_pipeline.staging.worker_protocol import (
 
 
 class ComponentAndSitePageUnitTests(unittest.TestCase):
+    def test_component_unit_links_pages_staged_from_the_same_inputs(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            docs = root / "components/runtime/docs"
+            docs.mkdir(parents=True)
+            for name in ("a", "b", "c"):
+                (docs / f"{name}.md").write_text(f"---\ntitle: {name.upper()}\n---\nbody\n", encoding="utf-8")
+
+            def run(stage_root: Path, page_reuse: StagedPageReuse) -> tuple[WorkerResultWire, dict[str, object]]:
+                pages_root = stage_root / "content/spark"
+                fragment_path = stage_root.parent / f"{stage_root.name}-work/fragments/component_spark.json"
+                result = execute_worker_spec(
+                    WorkerSpecWire(
+                        unit_id="component:spark",
+                        unit_kind="component",
+                        owner_id="component:spark",
+                        workspace_root=str(root),
+                        unit_root=str(fragment_path.parent.parent / "units/component_spark"),
+                        fragment_path=str(fragment_path),
+                        component_slug="spark",
+                        component_pages_source=str(docs),
+                        component_pages_stage_root=str(pages_root),
+                        component_front_matter=self._component_front_matter(),
+                        component_publication=self._publication_wire(
+                            path="/spark/", url="https://docs.example.org/spark/"
+                        ),
+                        stage_meta={"content_roots": (str(pages_root),), "static_roots": ()},
+                    ),
+                    page_reuse,
+                )
+                manifest = read_unit_manifest(fragment_path)
+                return result, {Path(page.stage_relative_path).name: page for page in manifest.pages}
+
+            first_stage = root / "first"
+            first = StagedPageReuse(stage_root=first_stage)
+            with unittest.mock.patch.object(component, "_SETTLED_NS", -1):
+                result, first_pages = run(first_stage, first)
+            self.assertTrue(result.succeeded)
+            self.assertEqual(sorted(first.staged), [f"content/spark/{name}.md" for name in "abc"])
+            self.assertEqual(first.linked, set())
+            # What a build keeps: the inputs and contribution of each page,
+            # and the stage it left them in, finalized.
+            previous = {
+                path: RememberedStagedPage(inputs, first_pages[Path(path).name])
+                for path, inputs in first.staged.items()
+            }
+            (first_stage / "content/spark/a.md").write_text("finalized a\n", encoding="utf-8")
+            (first_stage / "content/spark/c.md").unlink()
+            (docs / "b.md").write_text("---\ntitle: B2\n---\nlonger body\n", encoding="utf-8")
+
+            second_stage = root / "second"
+            second = StagedPageReuse(stage_root=second_stage, seed_stage_root=first_stage, previous=previous)
+            result, second_pages = run(second_stage, second)
+
+            self.assertTrue(result.succeeded)
+            self.assertEqual(result.output_stats.page_files_written, 3)
+            # Unchanged and present in the seed: linked, with the contribution
+            # staging would emit. Changed, or missing from the seed: staged.
+            self.assertEqual(second.linked, {"content/spark/a.md"})
+            linked = second_stage / "content/spark/a.md"
+            self.assertEqual(linked.read_text(encoding="utf-8"), "finalized a\n")
+            self.assertTrue(linked.samefile(first_stage / "content/spark/a.md"))
+            self.assertEqual(second_pages["a.md"], first_pages["a.md"].model_copy(
+                update={"stage_relative_path": str(linked)}
+            ))
+            self.assertEqual(second_pages["b.md"].title, "B2")
+            self.assertIn("title: C", (second_stage / "content/spark/c.md").read_text(encoding="utf-8"))
+            # Files changed within the settling time are not remembered.
+            self.assertEqual(second.staged, {})
+
+            # A different staging context stages every page.
+            third_stage = root / "third"
+            changed_previous = {
+                path: RememberedStagedPage(
+                    type(item.inputs)(item.inputs.source_path, item.inputs.relative_path, item.inputs.file_status, ()),
+                    item.contribution,
+                )
+                for path, item in previous.items()
+            }
+            third = StagedPageReuse(stage_root=third_stage, seed_stage_root=first_stage, previous=changed_previous)
+            run(third_stage, third)
+            self.assertEqual(third.linked, set())
+
     def test_worker_spec_coerces_localization_route_mode_to_enum(self) -> None:
         spec = WorkerSpecWire(
             unit_id="component:spark",

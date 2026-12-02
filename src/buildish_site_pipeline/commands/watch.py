@@ -19,6 +19,7 @@ from __future__ import annotations
 import gc
 import json
 import os
+import stat
 import signal
 import shutil
 import threading
@@ -791,6 +792,7 @@ def _run_watch_cycle(
                 retained_unit_manifests=build_selection.retained_unit_manifests,
                 build_cache=build_cache,
                 claims=evaluation.artifacts.destination_claims,
+                reuse_staged_pages=changes_reported and _reported_changes_are_files(dirty_paths),
                 previous_memo=(
                     trusted_stage.build_memo
                     if trusted_stage is not None and build_selection.seed_stage_root is not None
@@ -1036,6 +1038,25 @@ def _matches_stage_input(path: Path, candidate_root: Path | None) -> bool:
     return path == normalized_candidate_root or path.is_relative_to(
         normalized_candidate_root
     )
+
+
+def _reported_changes_are_files(dirty_paths: tuple[Path, ...]) -> bool:
+    """Whether every reported path is a regular file or gone.
+
+    A changed directory or symlink can change which file a page's source
+    path names without changing that file, so units then stage every page.
+    """
+
+    for path in dirty_paths:
+        try:
+            status = path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not stat.S_ISREG(status.st_mode):
+            return False
+    return True
 
 
 def _unclaimed_seed_paths(trusted_stage: TrustedStageState) -> set[str]:

@@ -138,6 +138,10 @@ environments.
   re-checks every page root after periods whose changes were not reported, such
   as startup and watched-root changes, and at least once a minute, so a change
   whose notification was lost is picked up by a later cycle
+- when a component is rebuilt, watch may link pages whose source file status
+  and staging context are unchanged from the stage it last published, instead
+  of staging them again; it stages every page of the component when a reported
+  change is a directory or symlink, or when changes were not reported
 - publication logic must not assume cross-filesystem atomic rename support; keep
   private work areas and finalized publication strategy aligned with the actual
   filesystem guarantees that exist at runtime

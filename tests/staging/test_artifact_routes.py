@@ -162,8 +162,8 @@ class ArtifactRouteTests(unittest.TestCase):
                     }
             snapshot_path.write_text(json.dumps(snapshot))
 
-            def poison_worker_source(spec):
-                result = execute_worker_spec(spec)
+            def poison_worker_source(spec, page_reuse=None):
+                result = execute_worker_spec(spec, page_reuse)
                 path = result.contribution_files.unit_manifest
                 if path is not None:
                     manifest = json.loads(Path(path).read_text())

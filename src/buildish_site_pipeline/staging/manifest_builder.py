@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,7 @@ from buildish_site_pipeline.models.provider.provider_snapshot import (
 from .aggregates import finalize_pages_and_write_aggregates
 from .destination_claims import DestinationClaim
 from .ownership import OwnedUnit
-from .types import BuildMemo, EffectiveBuildPlan, WorkRootLayout
+from .types import BuildMemo, EffectiveBuildPlan, StagedPageReuse, WorkRootLayout
 from .worker_protocol import UnitContributionManifestWire, WorkerResultWire
 
 
@@ -50,6 +51,7 @@ def build_stage_manifest(
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
     seed_stage_root: Path | None = None,
+    page_reuse: Mapping[str, StagedPageReuse] | None = None,
 ) -> StageManifestV1:
     """Write all aggregate data files and emit the stage manifest last."""
 
@@ -67,4 +69,5 @@ def build_stage_manifest(
         previous_memo=previous_memo,
         memo=memo,
         seed_stage_root=seed_stage_root,
+        page_reuse=page_reuse,
     )

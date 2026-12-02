@@ -118,7 +118,9 @@ from .types import (
     BuildMemo,
     EffectiveBuildPlan,
     NormalizedUnitManifest,
+    RememberedStagedPage,
     RememberedUnitContributionsText,
+    StagedPageReuse,
     WorkRootLayout,
 )
 from .worker_protocol import (
@@ -145,15 +147,18 @@ def finalize_pages_and_write_aggregates(
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
     seed_stage_root: Path | None = None,
+    page_reuse: Mapping[str, StagedPageReuse] | None = None,
 ) -> StageManifestV1:
     """Finalize worker outputs into public aggregates plus coordinator metadata.
 
     ``claims`` are the validated destination claims this build was staged
     against; without them, they are collected and validated here.
     ``previous_memo`` is the memo of the build that published the seed
-    stage; ``memo`` receives this build's.
+    stage; ``memo`` receives this build's. ``page_reuse`` holds, by unit
+    id, how the units run in this process staged their pages.
     """
 
+    page_reuse = page_reuse or {}
     current_units = owned_units if owned_units is not None else build_owned_units(build_plan)
     unit_contribution_manifests = _load_unit_contribution_manifests(
         layout=layout,
@@ -163,7 +168,12 @@ def finalize_pages_and_write_aggregates(
         owned_units=current_units,
         previously_normalized=previous_memo.normalized_units if previous_memo is not None else {},
         normalized_units=memo.normalized_units if memo is not None else None,
+        page_reuse=page_reuse,
     )
+    if memo is not None:
+        memo.staged_pages = _remembered_staged_pages(
+            unit_contribution_manifests, page_reuse, previous_memo, memo
+        )
     page_contributions = tuple(
         page for manifest in unit_contribution_manifests for page in manifest.pages
     )
@@ -189,6 +199,7 @@ def finalize_pages_and_write_aggregates(
         build_cache=build_cache,
         previous_memo=previous_memo,
         memo=memo,
+        page_reuse=page_reuse,
     )
     data_files = _write_aggregate_files(
         layout=layout,
@@ -227,14 +238,16 @@ def _finalize_staged_pages(
     build_cache: BuildCache | None,
     previous_memo: BuildMemo | None = None,
     memo: BuildMemo | None = None,
+    page_reuse: Mapping[str, StagedPageReuse] | None = None,
 ) -> None:
     translation_links = _translations_by_page(page_contributions)
     if memo is not None:
         memo.component_front_matter = component_front_matter_by_slug
         memo.translations = translation_links
     # Pages of a reused unit were seeded already finalized from the stage the
-    # previous build published; they stay as they are while the other inputs
-    # of their front matter are unchanged.
+    # previous build published, and so were the pages a unit run linked from
+    # it with their previous contribution; they stay as they are while the
+    # other inputs of their front matter are unchanged.
     reused_unit_ids: set[str] = set()
     unchanged_slugs: set[str] = set()
     previous_translations: Mapping[tuple[str, str | None, str], object] = {}
@@ -253,11 +266,12 @@ def _finalize_staged_pages(
         previous_translations = previous_memo.translations
     for manifest in unit_contribution_manifests:
         reused = manifest.unit_id in reused_unit_ids
+        unit_reuse = (page_reuse or {}).get(manifest.unit_id) if previous_memo is not None else None
         for contribution in manifest.pages:
             identity = _page_identity(contribution)
             translations = translation_links.get(identity)
             if (
-                reused
+                (reused or (unit_reuse is not None and _is_linked_page(unit_reuse, contribution)))
                 and contribution.component_slug in unchanged_slugs
                 and translations == previous_translations.get(identity)
             ):
@@ -275,6 +289,49 @@ def _finalize_staged_pages(
                 cache_partition=contribution.component_slug,
                 cache_key=contribution.stage_relative_path,
             )
+
+
+def _is_linked_page(reuse: StagedPageReuse, contribution: StagedPageContributionWire) -> bool:
+    """Whether a unit run linked the page with its previous contribution."""
+
+    prior = reuse.previous.get(contribution.stage_relative_path)
+    return (
+        prior is not None
+        and prior.contribution is contribution
+        and contribution.stage_relative_path in reuse.linked
+    )
+
+
+def _remembered_staged_pages(
+    manifests: tuple[UnitContributionManifestWire, ...],
+    page_reuse: Mapping[str, StagedPageReuse],
+    previous_memo: BuildMemo | None,
+    memo: BuildMemo,
+) -> dict[str, dict[str, RememberedStagedPage]]:
+    """Pair the pages each unit run staged with their normalized contributions.
+
+    A retained unit keeps its remembered pages while its contributions are
+    the previous build's.
+    """
+
+    remembered: dict[str, dict[str, RememberedStagedPage]] = {}
+    for manifest in manifests:
+        reuse = page_reuse.get(manifest.unit_id)
+        if reuse is not None:
+            remembered[manifest.unit_id] = {
+                page.stage_relative_path: RememberedStagedPage(inputs, page)
+                for page in manifest.pages
+                if (inputs := reuse.staged.get(page.stage_relative_path)) is not None
+            }
+            continue
+        if previous_memo is None:
+            continue
+        previous = previous_memo.normalized_units.get(manifest.unit_id)
+        current = memo.normalized_units.get(manifest.unit_id)
+        pages = previous_memo.staged_pages.get(manifest.unit_id)
+        if pages and previous is not None and current is not None and previous.manifest is current.manifest:
+            remembered[manifest.unit_id] = pages
+    return remembered
 
 
 def _translations_by_page(
@@ -1403,6 +1460,7 @@ def _load_unit_contribution_manifests(
     owned_units: tuple[OwnedUnit, ...] | None = None,
     previously_normalized: Mapping[str, NormalizedUnitManifest] | None = None,
     normalized_units: dict[str, NormalizedUnitManifest] | None = None,
+    page_reuse: Mapping[str, StagedPageReuse] | None = None,
 ) -> tuple[UnitContributionManifestWire, ...]:
     manifests: list[UnitContributionManifestWire] = []
     seen_unit_ids: set[str] = set()
@@ -1446,12 +1504,25 @@ def _load_unit_contribution_manifests(
             continue
         manifest = read_unit_manifest(manifest_path, context=sharing)
         _validate_manifest_matches_worker_result(result=result, manifest=manifest)
+        # A page linked with its previous contribution normalizes to the
+        # previous result while the normalization inputs are unchanged.
+        reuse = (page_reuse or {}).get(manifest.unit_id)
+        prior = (previously_normalized or {}).get(manifest.unit_id)
+        reusable = (
+            reuse
+            if reuse is not None
+            and reuse.linked
+            and prior is not None
+            and prior.inputs == normalization_inputs(manifest.unit_id)
+            else None
+        )
         record(
             _normalize_unit_manifest(
                 layout=layout,
                 build_plan=build_plan,
                 source_index=source_index,
                 manifest=manifest,
+                page_reuse=reusable,
             )
         )
     return tuple(manifests)
@@ -1463,8 +1534,12 @@ def _normalize_unit_manifest(
     build_plan: EffectiveBuildPlan,
     source_index: Mapping[str, UnitPageSources],
     manifest: UnitContributionManifestWire,
+    page_reuse: StagedPageReuse | None = None,
 ) -> UnitContributionManifestWire:
-    """Normalize private worker paths before retaining metadata in the stage."""
+    """Normalize private worker paths before retaining metadata in the stage.
+
+    A page ``page_reuse`` linked keeps its previous normalized contribution.
+    """
 
     sources = source_index.get(manifest.unit_id)
     if sources is None:
@@ -1472,7 +1547,8 @@ def _normalize_unit_manifest(
     return manifest.model_copy(
         update={
             "pages": tuple(
-                _normalize_page_contribution(
+                _linked_page_contribution(layout, page_reuse, contribution)
+                or _normalize_page_contribution(
                     layout=layout,
                     build_plan=build_plan,
                     sources=sources,
@@ -1482,6 +1558,23 @@ def _normalize_unit_manifest(
             ),
         },
     )
+
+
+def _linked_page_contribution(
+    layout: WorkRootLayout,
+    page_reuse: StagedPageReuse | None,
+    contribution: StagedPageContributionWire,
+) -> StagedPageContributionWire | None:
+    if page_reuse is None:
+        return None
+    try:
+        stage_relative_path = Path(contribution.stage_relative_path).relative_to(layout.next_stage_root).as_posix()
+    except ValueError:
+        return None
+    if stage_relative_path not in page_reuse.linked:
+        return None
+    prior = page_reuse.previous.get(stage_relative_path)
+    return prior.contribution if prior is not None else None
 
 
 def _validate_manifest_matches_worker_result(

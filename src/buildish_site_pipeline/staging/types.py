@@ -38,6 +38,7 @@ from buildish_site_pipeline.planning.types import (
     SelectedVersionContext,
 )
 from buildish_site_pipeline.staging.worker_protocol import (
+    StagedPageContributionWire,
     UnitContributionManifestWire,
 )
 
@@ -117,6 +118,51 @@ class BuildMemo:
     # Where each unit's serialized record is in the stage's unit
     # contributions file, as the build wrote it.
     unit_contributions_text: RememberedUnitContributionsText | None = None
+    # How each component unit's pages in the stage were staged, by unit id
+    # and stage-relative path.
+    staged_pages: dict[str, dict[str, RememberedStagedPage]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class StagedPageInputs:
+    """What a component unit staged one page from, besides its staging context.
+
+    ``file_status`` is the source file's device, inode, size, and
+    modification and change times, read before the page was staged.
+    """
+
+    source_path: str
+    relative_path: str
+    file_status: tuple[int, int, int, int, int]
+    # The unit's staging context arguments for the page's source tree.
+    context: tuple[object, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RememberedStagedPage:
+    """A page as a build staged it, and its normalized contribution."""
+
+    inputs: StagedPageInputs
+    contribution: StagedPageContributionWire
+
+
+@dataclass(slots=True)
+class StagedPageReuse:
+    """Pages of one component unit run in this process that may be reused.
+
+    A page staged from a source with the same inputs as ``previous`` holds
+    is linked from ``seed_stage_root``, where the build that staged it left
+    it finalized, instead of being staged again. ``staged`` receives the
+    inputs of every page the run staged or linked whose source status had
+    settled, and ``linked`` the pages it linked; both are keyed by
+    stage-relative path.
+    """
+
+    stage_root: Path
+    seed_stage_root: Path | None = None
+    previous: Mapping[str, RememberedStagedPage] = field(default_factory=dict)
+    staged: dict[str, StagedPageInputs] = field(default_factory=dict)
+    linked: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +200,9 @@ class BuildRequest:
     # Destination claims evaluation collected and validated for this plan;
     # without them, the build collects and validates its own.
     claims: tuple[DestinationClaim, ...] | None = None
+    # Whether component units may link unchanged pages from the seed stage
+    # instead of staging them; see ``StagedPageReuse``.
+    reuse_staged_pages: bool = False
 
 
 @dataclass(frozen=True, slots=True)

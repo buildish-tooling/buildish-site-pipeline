@@ -16,6 +16,9 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import time
 
 import frontmatter
 from buildish_site_pipeline.content_scope import context_exclusions
@@ -35,6 +38,7 @@ from ..front_matter import (
 )
 from ..file_writes import copy_file_replacing
 from ..source_tree import iter_source_tree_files
+from ..types import StagedPageInputs, StagedPageReuse
 from ..worker_protocol import (
     ContributionFileRefs,
     LocalizationWire,
@@ -48,8 +52,19 @@ from ..worker_protocol import (
 )
 
 
-def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
-    """Stage one component subtree and emit page contribution fragments."""
+# Covers coarse file-system timestamps and the kernel's coarse clock.
+_SETTLED_NS = 2_000_000_000
+
+
+def run_component_unit(
+    spec: WorkerSpecWire, page_reuse: StagedPageReuse | None = None
+) -> WorkerResultWire:
+    """Stage one component subtree and emit page contribution fragments.
+
+    ``page_reuse``, for a run in the coordinator's process, lets pages
+    whose source and staging context are unchanged be linked from the seed
+    stage; see ``StagedPageReuse``.
+    """
 
     validate_component_worker_claims(spec)
     files_written = 0
@@ -76,6 +91,7 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
             version_ref=None,
             version=None,
             localization=spec.localization,
+            page_reuse=page_reuse,
         )
         page_contributions.extend(contributions)
         files_written += written[0]
@@ -117,6 +133,7 @@ def run_component_unit(spec: WorkerSpecWire) -> WorkerResultWire:
                 version_ref=context.version_ref,
                 version=context.version,
                 localization=spec.localization,
+                page_reuse=page_reuse,
             )
             if context.action == "notice":
                 contributions = [item.model_copy(update={"source_path": None}) for item in contributions]
@@ -187,10 +204,27 @@ def _stage_pages_tree(
     localization: LocalizationWire | None,
     exclusions: tuple[str, ...] = (".git",),
     snapshot_paths: tuple[str, ...] = (),
+    page_reuse: StagedPageReuse | None = None,
 ) -> tuple[list[StagedPageContributionWire], tuple[int, int]]:
     contributions: list[StagedPageContributionWire] = []
     files_written = 0
     page_files_written = 0
+    staging_context = (
+        source_root.as_posix(),
+        exclusions,
+        base_publication,
+        component_slug,
+        artifact_key,
+        section,
+        page_kind,
+        version_context,
+        record_kind,
+        version_ref,
+        version,
+        localization,
+    )
+    # Whether each remembered page's staging context equals this one, by identity.
+    context_matches: dict[int, tuple[object, bool]] = {}
     for source_path, relative_path in iter_source_tree_files(source_root=source_root, exclusions=exclusions, snapshot_paths=snapshot_paths):
         destination_path = destination_root / relative_path
         if not is_page_path(source_path):
@@ -198,6 +232,22 @@ def _stage_pages_tree(
             copy_file_replacing(source_path, destination_path)
             files_written += 1
             continue
+        inputs: StagedPageInputs | None = None
+        stage_relative_path = ""
+        if page_reuse is not None:
+            stage_relative_path = destination_path.relative_to(page_reuse.stage_root).as_posix()
+            inputs = _staged_page_inputs(source_path, relative_path.as_posix(), staging_context)
+            linked = (
+                _linked_page(page_reuse, stage_relative_path, destination_path, inputs, context_matches)
+                if inputs is not None
+                else None
+            )
+            if linked is not None:
+                contributions.append(linked)
+                _remember_staged_page(page_reuse, stage_relative_path, inputs)
+                files_written += 1
+                page_files_written += 1
+                continue
         locale, default_locale, routed_relative_path = detect_locale(
             relative_path, localization
         )
@@ -241,9 +291,90 @@ def _stage_pages_tree(
                 canonical_url=public_url,
             ),
         )
+        if page_reuse is not None:
+            _remember_staged_page(page_reuse, stage_relative_path, inputs)
         files_written += 1
         page_files_written += 1
     return contributions, (files_written, page_files_written)
+
+
+def _staged_page_inputs(
+    source_path: Path, relative_path: str, staging_context: tuple[object, ...]
+) -> StagedPageInputs | None:
+    try:
+        status = source_path.stat()
+    except OSError:
+        return None
+    return StagedPageInputs(
+        source_path=source_path.as_posix(),
+        relative_path=relative_path,
+        file_status=(
+            status.st_dev,
+            status.st_ino,
+            status.st_size,
+            status.st_mtime_ns,
+            status.st_ctime_ns,
+        ),
+        context=staging_context,
+    )
+
+
+def _remember_staged_page(
+    page_reuse: StagedPageReuse, stage_relative_path: str, inputs: StagedPageInputs | None
+) -> None:
+    # A file changed within the timestamp granularity could change again
+    # without changing its status, so only settled files are remembered.
+    if inputs is not None and time.time_ns() - max(inputs.file_status[3:]) > _SETTLED_NS:
+        page_reuse.staged[stage_relative_path] = inputs
+
+
+def _linked_page(
+    page_reuse: StagedPageReuse,
+    stage_relative_path: str,
+    destination_path: Path,
+    inputs: StagedPageInputs,
+    context_matches: dict[int, tuple[object, bool]],
+) -> StagedPageContributionWire | None:
+    """Link a page staged from the same inputs from the seed stage, and
+    return the contribution staging it would emit."""
+
+    seed_stage_root = page_reuse.seed_stage_root
+    prior = page_reuse.previous.get(stage_relative_path)
+    if seed_stage_root is None or prior is None:
+        return None
+    if (
+        prior.inputs.source_path != inputs.source_path
+        or prior.inputs.relative_path != inputs.relative_path
+        or prior.inputs.file_status != inputs.file_status
+    ):
+        return None
+    match = context_matches.get(id(prior.inputs.context))
+    if match is None or match[0] is not prior.inputs.context:
+        match = (prior.inputs.context, prior.inputs.context == inputs.context)
+        context_matches[id(prior.inputs.context)] = match
+    if not match[1]:
+        return None
+    seeded = seed_stage_root / stage_relative_path
+    try:
+        if not stat.S_ISREG(seeded.lstat().st_mode):
+            return None
+    except OSError:
+        return None
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination_path.unlink(missing_ok=True)
+        os.link(seeded, destination_path, follow_symlinks=False)
+    except OSError:
+        copy_file_replacing(seeded, destination_path)
+    page_reuse.linked.add(stage_relative_path)
+    # Normalization only rewrites these fields of what staging emits.
+    return prior.contribution.model_copy(
+        update={
+            "stage_relative_path": destination_path.as_posix(),
+            "source_path": inputs.source_path,
+            "source": None,
+        }
+    )
 
 
 

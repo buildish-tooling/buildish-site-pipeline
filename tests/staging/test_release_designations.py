@@ -493,8 +493,8 @@ class ReleaseDesignationTests(unittest.TestCase):
                 ):
                     configure_release(root)
 
-                    def poison(spec, field=field, value=value):
-                        result = execute_worker_spec(spec)
+                    def poison(spec, page_reuse=None, field=field, value=value):
+                        result = execute_worker_spec(spec, page_reuse)
                         manifest_path = result.contribution_files.unit_manifest
                         if manifest_path:
                             data = json.loads(Path(manifest_path).read_text())

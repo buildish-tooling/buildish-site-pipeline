@@ -278,6 +278,36 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(indexed_components[0], {"spark", "spark-operator"})
         self.assertEqual(indexed_components[-2:], [{"spark-operator"}, {"spark-operator"}])
 
+    def test_watch_freezes_the_heap_between_cycles_and_unfreezes_on_return(self) -> None:
+        import gc
+
+        from buildish_site_pipeline.commands import watch
+
+        frozen_after_settling: list[int] = []
+        original_settle = watch._settle_heap  # noqa: SLF001
+
+        def _recording_settle():
+            original_settle()
+            frozen_after_settling.append(gc.get_freeze_count())
+
+        with _workspace(with_content_file=True) as workspace_root:
+            watched_file = workspace_root / "components/runtime/docs/index.md"
+
+            def _edit():
+                watched_file.write_text("edited\n", encoding="utf-8")
+                return (watched_file,)
+
+            with unittest.mock.patch.object(watch, "_settle_heap", side_effect=_recording_settle):
+                _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[(True, _edit), (False, None)],
+                )
+
+        # After the ready cycle, any startup re-run, and the edit cycle.
+        self.assertGreaterEqual(len(frozen_after_settling), 2)
+        self.assertTrue(all(count > 0 for count in frozen_after_settling))
+        self.assertEqual(gc.get_freeze_count(), 0)
+
     def test_provider_snapshot_edit_matches_fresh_clean_build(self) -> None:
         with _workspace(with_content_file=True) as workspace_root:
             _expand_workspace_for_multiple_owned_units(workspace_root)

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import signal
@@ -284,7 +285,7 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
         profile=invocation.profile,
     )
 
-    with _open_watch_event_output(
+    with _frozen_heap_between_cycles(), _open_watch_event_output(
         request=watch_event_request, stdout=stdout
     ) as event_sink:
         watch_io = _WatchIo(
@@ -390,6 +391,7 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
             if shutdown_controller.stop_event.is_set():
                 return _watch_success_result(outcome.report)
             watch_io.emit_ready(outcome.report)
+            _settle_heap()
             trusted_stage = outcome.trusted_stage
             last_report = outcome.report
             current_watch_roots = outcome.watch_roots
@@ -440,6 +442,32 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
                         return _watch_success_result(last_report)
                     if not pending_dirty_paths:
                         break
+
+
+@contextmanager
+def _frozen_heap_between_cycles() -> Iterator[None]:
+    """Leave no objects frozen by ``_settle_heap`` once watch returns."""
+
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
+def _settle_heap() -> None:
+    """Collect garbage after a published cycle, then freeze what survives.
+
+    Watch keeps hundreds of megabytes of objects across cycles. Each cycle
+    allocates enough to trigger full collections, which scanned all of
+    them in the middle of the next rebuild. Collecting once after a cycle
+    is published and freezing the survivors keeps later collections to
+    the objects of the cycle that allocates them. Everything is unfrozen
+    first, so garbage that was frozen earlier is still collected.
+    """
+
+    gc.unfreeze()
+    gc.collect()
+    gc.freeze()
 
 
 def _emit_watch_cycle(
@@ -553,6 +581,7 @@ def _run_follow_up_cycle(
     watch_io.emit_cycle_log(
         report=outcome.report, dirty_paths=dirty_paths, watch_roots=outcome.watch_roots
     )
+    _settle_heap()
 
     if not outcome.report.summary.stage_usable:
         raise StageIntegrityError(

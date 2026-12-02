@@ -52,7 +52,7 @@ def finalize_stage_publication(
     validate_visible_stage_target_path(stage_root)
     normalized_candidate_root = candidate_stage_root.resolve(strict=False)
     normalized_stage_root = stage_root.resolve(strict=False)
-    _validate_candidate_stage_root(normalized_candidate_root)
+    candidate_entries = _validate_candidate_stage_root(normalized_candidate_root)
     _validate_publication_filesystems(
         candidate_stage_root=normalized_candidate_root,
         stage_root=normalized_stage_root,
@@ -61,6 +61,7 @@ def finalize_stage_publication(
         _validate_replaceable_stage_root(
             stage_root=normalized_stage_root,
             candidate_stage_root=normalized_candidate_root,
+            candidate_entries=candidate_entries,
         )
         return _replace_stage_root(
             candidate_stage_root=normalized_candidate_root,
@@ -106,24 +107,35 @@ def validate_initial_stage_target(stage_root: Path) -> None:
     _validate_initial_stage_root(stage_root.resolve(strict=False))
 
 
-def validate_materialized_stage_tree(stage_root: Path) -> None:
-    """Reject staged trees that contain symlinked files or directories."""
+def validate_materialized_stage_tree(stage_root: Path) -> dict[str, str]:
+    """Reject staged trees that contain symlinked files or directories.
 
+    Returns ``"file"`` or ``"directory"`` for every entry, by stage-relative
+    path. A directory that cannot be read fails the check.
+    """
+
+    entries: dict[str, str] = {}
+    pending = [(str(stage_root), "")]
     try:
-        for root, dir_names, file_names in os.walk(
-            stage_root, topdown=True, followlinks=False
-        ):
-            root_path = Path(root)
-            for name in (*dir_names, *file_names):
-                entry_path = root_path / name
-                if entry_path.is_symlink():
-                    raise StageIntegrityError(
-                        f"Stage tree must not contain symlinks: {entry_path}"
-                    )
+        while pending:
+            directory, relative_directory = pending.pop()
+            with os.scandir(directory) as scanned:
+                for entry in scanned:
+                    if entry.is_symlink():
+                        raise StageIntegrityError(
+                            f"Stage tree must not contain symlinks: {entry.path}"
+                        )
+                    relative_path = relative_directory + entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        entries[relative_path] = "directory"
+                        pending.append((entry.path, relative_path + "/"))
+                    else:
+                        entries[relative_path] = "file"
     except OSError as exc:
         raise StageIntegrityError(
             f"Could not validate stage tree integrity for {stage_root}: {exc}"
         ) from exc
+    return entries
 
 
 def _validate_initial_stage_root(stage_root: Path) -> None:
@@ -140,7 +152,10 @@ def _validate_initial_stage_root(stage_root: Path) -> None:
 
 
 def _validate_replaceable_stage_root(
-    *, stage_root: Path, candidate_stage_root: Path
+    *,
+    stage_root: Path,
+    candidate_stage_root: Path,
+    candidate_entries: dict[str, str] | None = None,
 ) -> None:
     if stage_root.exists() and stage_root.is_symlink():
         raise StageIntegrityError(f"Stage root must not be a symlink: {stage_root}")
@@ -157,13 +172,20 @@ def _validate_replaceable_stage_root(
         raise StageIntegrityError(
             f"Existing visible stage is not a trustworthy stage tree: {stage_root}"
         )
-    validate_materialized_stage_tree(stage_root)
+    existing_entries = validate_materialized_stage_tree(stage_root)
     _validate_replacement_cleanup_scope(
-        stage_root=stage_root, candidate_stage_root=candidate_stage_root
+        stage_root=stage_root,
+        candidate_stage_root=candidate_stage_root,
+        existing_entries=existing_entries,
+        candidate_entries=(
+            candidate_entries
+            if candidate_entries is not None
+            else validate_materialized_stage_tree(candidate_stage_root)
+        ),
     )
 
 
-def _validate_candidate_stage_root(stage_root: Path) -> None:
+def _validate_candidate_stage_root(stage_root: Path) -> dict[str, str]:
     if not stage_root.exists() or not stage_root.is_dir() or stage_root.is_symlink():
         raise StageIntegrityError(
             f"Candidate stage root is not a normal directory: {stage_root}"
@@ -177,14 +199,16 @@ def _validate_candidate_stage_root(stage_root: Path) -> None:
         raise StageIntegrityError(
             f"Candidate stage root is missing manifest.json: {stage_root}"
         )
-    validate_materialized_stage_tree(stage_root)
+    return validate_materialized_stage_tree(stage_root)
 
 
 def _validate_replacement_cleanup_scope(
-    *, stage_root: Path, candidate_stage_root: Path
+    *,
+    stage_root: Path,
+    candidate_stage_root: Path,
+    existing_entries: dict[str, str],
+    candidate_entries: dict[str, str],
 ) -> None:
-    existing_entries = _collect_stage_tree_entries(stage_root)
-    candidate_entries = _collect_stage_tree_entries(candidate_stage_root)
     retired_aggregates = _retired_optional_aggregates(stage_root, candidate_stage_root)
     extra_existing_paths = sorted(existing_entries.keys() - candidate_entries.keys() - retired_aggregates)
     if extra_existing_paths:
@@ -265,29 +289,6 @@ def _stage_path_is_unit_owned(
         or claimed_directory.startswith(f"{stage_relative_path}/")
         for claimed_directory in claimed_directories
     )
-
-
-def _collect_stage_tree_entries(stage_root: Path) -> dict[str, str]:
-    entries: dict[str, str] = {}
-    try:
-        for root, dir_names, file_names in os.walk(
-            stage_root, topdown=True, followlinks=False
-        ):
-            root_path = Path(root)
-            relative_root = root_path.relative_to(stage_root)
-            if relative_root != Path():
-                entries[str(relative_root)] = "directory"
-            for directory_name in dir_names:
-                relative_path = (root_path / directory_name).relative_to(stage_root)
-                entries[str(relative_path)] = "directory"
-            for file_name in file_names:
-                relative_path = (root_path / file_name).relative_to(stage_root)
-                entries[str(relative_path)] = "file"
-    except OSError as exc:
-        raise StageIntegrityError(
-            f"Could not inspect stage tree entries for {stage_root}: {exc}"
-        ) from exc
-    return entries
 
 
 def _validate_publication_filesystems(

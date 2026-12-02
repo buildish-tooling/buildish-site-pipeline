@@ -28,7 +28,6 @@ from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.cli.errors import RetainedStageError
 from buildish_site_pipeline.cli import _run
 from buildish_site_pipeline.staging.publication import (
-    _collect_stage_tree_entries,
     _fsync_directory,
     _fsync_file,
     _replace_stage_root,
@@ -75,8 +74,8 @@ class PublicationHelperTests(unittest.TestCase):
                 validate_visible_stage_target_path(stage_root)
 
     def test_validate_materialized_stage_tree_wraps_os_errors(self) -> None:
-        with patch("buildish_site_pipeline.staging.publication.os.walk") as walk:
-            walk.side_effect = OSError("boom")
+        with patch("buildish_site_pipeline.staging.publication.os.scandir") as scandir:
+            scandir.side_effect = OSError("boom")
 
             with self.assertRaises(StageIntegrityError) as raised:
                 validate_materialized_stage_tree(Path("/stage"))
@@ -207,14 +206,26 @@ class PublicationHelperTests(unittest.TestCase):
             with self.assertRaises(StageIntegrityError):
                 _validate_candidate_stage_root(candidate_root)
 
-    def test_collect_stage_tree_entries_wraps_os_errors(self) -> None:
-        with patch("buildish_site_pipeline.staging.publication.os.walk") as walk:
-            walk.side_effect = OSError("boom")
+    def test_validate_materialized_stage_tree_returns_entry_kinds_and_rejects_symlinks(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            stage_root = Path(temp_dir) / "stage"
+            (stage_root / "content/docs").mkdir(parents=True)
+            (stage_root / "content/docs/index.md").write_text("x\n", encoding="utf-8")
+            (stage_root / "manifest.json").write_text("{}\n", encoding="utf-8")
 
-            with self.assertRaises(StageIntegrityError) as raised:
-                _collect_stage_tree_entries(Path("/stage"))
+            self.assertEqual(
+                validate_materialized_stage_tree(stage_root),
+                {
+                    "content": "directory",
+                    "content/docs": "directory",
+                    "content/docs/index.md": "file",
+                    "manifest.json": "file",
+                },
+            )
 
-        self.assertIn("Could not inspect stage tree entries", str(raised.exception))
+            (stage_root / "content/link.md").symlink_to(stage_root / "manifest.json")
+            with self.assertRaisesRegex(StageIntegrityError, "must not contain symlinks"):
+                validate_materialized_stage_tree(stage_root)
 
     def test_validate_publication_filesystems_rejects_missing_parent(self) -> None:
         with TemporaryDirectory() as temp_dir:

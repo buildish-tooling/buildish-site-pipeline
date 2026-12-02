@@ -20,7 +20,9 @@ import unittest
 from unittest.mock import patch
 
 from buildish_site_pipeline.cli.errors import StageIntegrityError
+from buildish_site_pipeline.staging import destination_claims
 from buildish_site_pipeline.staging.destination_claims import (
+    ClaimsMemo,
     DestinationClaim,
     collect_destination_claims,
     reconcile_candidate_files,
@@ -145,6 +147,74 @@ class DestinationClaimTests(unittest.TestCase):
                     collect_destination_claims(
                         result.site, result.selected_versions.contexts
                     )
+
+    def test_claims_memo_reuses_unchanged_trees_and_recollects_changed_ones(self):
+        with _workspace(with_content_file=True) as root:
+            result = planning(root)
+            memo = ClaimsMemo()
+            tree_calls: list[str] = []
+            original = destination_claims._tree_claims  # noqa: SLF001
+
+            def counting(source, *args, **kwargs):
+                tree_calls.append(str(source))
+                return original(source, *args, **kwargs)
+
+            def collect() -> tuple[DestinationClaim, ...]:
+                tree_calls.clear()
+                with patch.object(destination_claims, "_tree_claims", side_effect=counting):
+                    return collect_destination_claims(result.site, result.selected_versions.contexts, memo=memo)
+
+            plain = collect_destination_claims(result.site, result.selected_versions.contexts)
+            # Trees changed within the settling time are not remembered.
+            self.assertEqual(collect(), plain)
+            self.assertEqual(collect(), plain)
+            self.assertTrue(tree_calls)
+            with patch.object(destination_claims, "_SETTLED_NS", 0):
+                first = collect()
+                second = collect()
+                self.assertEqual(tree_calls, [])
+                self.assertEqual(second, plain)
+                self.assertTrue(all(a is b for a, b in zip(first, second, strict=True) if a.stage_path is not None))
+
+                docs = root / "components/runtime/docs"
+                (docs / "added.md").write_text("added\n", encoding="utf-8")
+                added = collect()
+                self.assertEqual(tree_calls, [str(docs)])
+                self.assertIn("added.md", {Path(claim.source).name for claim in added})
+
+                (docs / "added.md").rename(docs / "renamed.md")
+                renamed = {Path(claim.source).name for claim in collect()}
+                self.assertIn("renamed.md", renamed)
+                self.assertNotIn("added.md", renamed)
+
+                # Trees with symlinks are collected every time.
+                (docs / "linked.md").symlink_to(docs / "renamed.md")
+                collect()
+                self.assertEqual(collect(), collect_destination_claims(result.site, result.selected_versions.contexts))
+                self.assertEqual(tree_calls, [str(docs)])
+
+    def test_claims_memo_validates_a_claim_set_once(self):
+        claims = (DestinationClaim("docs", "docs/a.md", "/a", stage_path=Path("content/a.md"), page=True),)
+        memo = ClaimsMemo()
+        with patch.object(destination_claims, "validate_destination_claims") as validate:
+            memo.validate(claims)
+            memo.validate(claims)
+            memo.validate((*claims, DestinationClaim("docs", "docs/b.md", "/b", stage_path=Path("content/b.md"))))
+        self.assertEqual(validate.call_count, 2)
+
+    def test_candidate_stage_symlinks_are_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            page = root / "content/guide.md"
+            page.parent.mkdir(parents=True)
+            page.write_text("guide")
+            (root / "content/alias.md").symlink_to(page)
+            claims = (
+                DestinationClaim("docs", "guide.md", "/guide", stage_path=Path("content/guide.md"), page=True),
+                DestinationClaim("docs", "alias.md", "/alias", stage_path=Path("content/alias.md"), page=True),
+            )
+            with self.assertRaisesRegex(StageIntegrityError, "must not contain symlinks"):
+                reconcile_candidate_files(root, claims, ())
 
     def test_actual_retained_static_file_cannot_hide_behind_fresh_page_claim(self):
         with tempfile.TemporaryDirectory() as temp:

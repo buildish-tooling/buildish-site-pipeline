@@ -16,9 +16,13 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from ..cli.errors import StageIntegrityError
 from ..models.enums import ContextAction
@@ -42,6 +46,8 @@ from .worker_protocol import (
 from ..planning.types import ResolvedLocalizationPolicy
 
 _MAX_DESTINATION_CLAIMS = 100_000
+# Covers coarse file-system timestamps and the kernel's coarse clock.
+_SETTLED_NS = 2_000_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,14 +120,111 @@ def _tree_claims(
         )
 
 
+class ClaimsMemo:
+    """Claims and validation results kept across collections in one process.
+
+    A source tree's claims depend on its entry names and kinds only, and
+    adding, removing or renaming an entry changes its directory's
+    modification and change time. A tree's claims are reused while every
+    directory in it has the same inode and times. Trees with symlinks are
+    not remembered, since a symlink's target can change without changing
+    a directory, nor are trees with a directory changed within the
+    timestamp granularity.
+    """
+
+    def __init__(self) -> None:
+        self._trees: dict[
+            tuple[str, str, str], tuple[tuple[object, ...], tuple[tuple[str, int, int, int], ...], tuple[DestinationClaim, ...]]
+        ] = {}
+        self._validated: tuple[DestinationClaim, ...] | None = None
+
+    def tree_claims(
+        self,
+        source: Path | None,
+        stage: Path,
+        public: str,
+        producer: str,
+        **options: Any,
+    ) -> tuple[DestinationClaim, ...]:
+        if source is None:
+            return ()
+        key = (producer, str(source), str(stage))
+        arguments = (public, tuple(sorted(options.items(), key=lambda item: item[0])))
+        signature = _tree_signature(source, options.get("exclusions", (".git",)))
+        remembered = self._trees.get(key)
+        if (
+            remembered is not None
+            and signature is not None
+            and remembered[0] == arguments
+            and remembered[1] == signature
+        ):
+            return remembered[2]
+        claims = tuple(_tree_claims(source, stage, public, producer, **options))
+        if signature is not None:
+            self._trees[key] = (arguments, signature, claims)
+        else:
+            self._trees.pop(key, None)
+        return claims
+
+    def validate(self, claims: tuple[DestinationClaim, ...]) -> None:
+        """``validate_destination_claims``, skipped for the last validated claims.
+
+        Reused trees return the same claim objects, so comparing with the
+        last validated claims is cheap when nothing changed.
+        """
+
+        if claims == self._validated:
+            return
+        validate_destination_claims(claims)
+        self._validated = claims
+
+
+def _tree_signature(
+    source: Path, exclusions: tuple[str, ...]
+) -> tuple[tuple[str, int, int, int], ...] | None:
+    """Return each directory's relative path, inode and times, or ``None`` when
+    the tree has a symlink, cannot be read, or changed too recently."""
+
+    excluded = {Path(item).as_posix() for item in exclusions}
+    settled_before = time.time_ns() - _SETTLED_NS
+    signature: list[tuple[str, int, int, int]] = []
+    pending = [(str(source), "")]
+    try:
+        while pending:
+            directory, relative = pending.pop()
+            status = Path(directory).lstat()
+            if stat.S_ISLNK(status.st_mode) or max(status.st_mtime_ns, status.st_ctime_ns) >= settled_before:
+                return None
+            signature.append((relative, status.st_ino, status.st_mtime_ns, status.st_ctime_ns))
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    entry_relative = relative + entry.name
+                    if entry_relative in excluded:
+                        continue
+                    if entry.is_symlink():
+                        return None
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append((entry.path, entry_relative + "/"))
+    except OSError:
+        return None
+    signature.sort()
+    return tuple(signature)
+
+
 def collect_destination_claims(
     site: ResolvedSiteConfig,
     contexts: Iterable[SelectedVersionContext],
     snapshot_paths: tuple[Path, ...] = (),
+    memo: ClaimsMemo | None = None,
 ) -> tuple[DestinationClaim, ...]:
-    """Enumerate actual owned inputs without trusting worker or retained labels."""
+    """Enumerate actual owned inputs without trusting worker or retained labels.
+
+    With a ``memo``, a source tree whose directories are unchanged since an
+    earlier collection in this process yields that collection's claims.
+    """
     snapshots = tuple(str(path) for path in snapshot_paths)
     claims: list[DestinationClaim] = []
+    tree_claims = memo.tree_claims if memo is not None else _tree_claims
 
     def add(items: Iterable[DestinationClaim]) -> None:
         for item in items:
@@ -132,7 +235,7 @@ def collect_destination_claims(
             claims.append(item)
 
     add(
-        _tree_claims(
+        tree_claims(
             site.site_pages_root,
             Path("content/site"),
             "/site/",
@@ -142,7 +245,7 @@ def collect_destination_claims(
         )
     )
     add(
-        _tree_claims(
+        tree_claims(
             site.site_assets_root,
             Path("static/site"),
             "/site/",
@@ -152,7 +255,7 @@ def collect_destination_claims(
     )
     for asset in site.vendor_assets:
         add(
-            _tree_claims(
+            tree_claims(
                 asset.source_path,
                 Path("static/site/vendor") / asset.key,
                 f"/site/vendor/{asset.key}/",
@@ -166,7 +269,7 @@ def collect_destination_claims(
         origin = publication.origin.key
         unit_id = f"component:{component.slug}"
         add(
-            _tree_claims(
+            tree_claims(
                 component.pages_root,
                 stage_root_for_public_path("content", publication.component_path),
                 publication.component_path,
@@ -179,7 +282,7 @@ def collect_destination_claims(
             )
         )
         add(
-            _tree_claims(
+            tree_claims(
                 component.assets_root,
                 stage_root_for_public_path("static", publication.assets_path),
                 publication.assets_path,
@@ -284,7 +387,7 @@ def collect_destination_claims(
                     )
                 )
             add(
-                _tree_claims(
+                tree_claims(
                     source_root_for_context(context.docs_root, context),
                     content_root,
                     public,
@@ -299,7 +402,7 @@ def collect_destination_claims(
                 )
             )
             add(
-                _tree_claims(
+                tree_claims(
                     source_root_for_context(context.assets_root, context),
                     stage_root_for_public_path("static", public),
                     public,
@@ -473,14 +576,11 @@ def reconcile_candidate_files(
 ) -> None:
     """Directory ownership cannot vouch for unmanifested retained descendants."""
     expected = {
-        claim.stage_path: claim for claim in claims if claim.stage_path is not None
+        claim.stage_path.as_posix(): claim for claim in claims if claim.stage_path is not None
     }
-    actual: set[Path] = set()
+    actual: set[str] = set()
     for tree in ("content", "static"):
-        for _, relative in iter_source_tree_files(
-            source_root=root / tree, exclusions=()
-        ):
-            path = Path(tree) / relative
+        for path in _candidate_files(root / tree, tree):
             if path not in expected:
                 raise StageIntegrityError(
                     f"Unexpected candidate file without a current producer: {path}"
@@ -488,10 +588,13 @@ def reconcile_candidate_files(
             actual.add(path)
     missing = expected.keys() - actual
     if missing:
-        raise StageIntegrityError(f"Missing claimed candidate file: {min(missing)}")
-    seen: set[Path] = set()
+        raise StageIntegrityError(f"Missing claimed candidate file: {min(Path(path) for path in missing)}")
+    seen: set[str] = set()
     for page in pages:
-        path = Path(page.stage_relative_path)
+        path = page.stage_relative_path
+        if path not in expected:
+            # Claims use normalized paths; contributions may spell them differently.
+            path = Path(path).as_posix()
         claim = expected.get(path)
         if path in seen:
             raise StageIntegrityError(
@@ -514,8 +617,34 @@ def reconcile_candidate_files(
     } - seen
     if missing_pages:
         raise StageIntegrityError(
-            f"Missing owned page contribution: {min(missing_pages)}"
+            f"Missing owned page contribution: {min(Path(path) for path in missing_pages)}"
         )
+
+
+def _candidate_files(root: Path, prefix: str) -> Iterable[str]:
+    """Yield the stage-relative path of every file below ``root``.
+
+    Publication rejects symlinks in a stage tree, so they are rejected here
+    as well.
+    """
+
+    pending = [(str(root), prefix)]
+    while pending:
+        directory, relative = pending.pop()
+        try:
+            entries = list(os.scandir(directory))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise StageIntegrityError(f"Could not inspect candidate stage directory {directory}: {exc}") from exc
+        for entry in entries:
+            path = f"{relative}/{entry.name}"
+            if entry.is_symlink():
+                raise StageIntegrityError(f"Stage tree must not contain symlinks: {path}")
+            if entry.is_dir(follow_symlinks=False):
+                pending.append((entry.path, path))
+            else:
+                yield path
 
 
 def validate_component_worker_claims(spec: WorkerSpecWire) -> None:

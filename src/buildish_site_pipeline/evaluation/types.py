@@ -36,7 +36,7 @@ from buildish_site_pipeline.planning.types import (
     ReleaseNotesTarget,
     SelectedVersionContext,
 )
-from buildish_site_pipeline.staging.destination_claims import DestinationClaim
+from buildish_site_pipeline.staging.destination_claims import ClaimsMemo, DestinationClaim
 from buildish_site_pipeline.staging.types import EffectiveBuildPlan
 
 if TYPE_CHECKING:
@@ -178,6 +178,7 @@ class EvaluationMemo:
     # Scan records by page path.
     page_scans: dict[str, RememberedPageScan] = field(default_factory=dict)
     link_checks: RememberedLinkChecks | None = None
+    claims: ClaimsMemo = field(default_factory=ClaimsMemo)
 
 
 @dataclass(slots=True)

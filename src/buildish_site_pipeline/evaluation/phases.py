@@ -62,8 +62,12 @@ def collect_evaluation_artifacts(
         claims = collect_destination_claims(
             planning.site, planning.selected_versions.contexts,
             tuple(Path(item.expected_local_path) for item in planning.snapshot_inputs),
+            memo=memo.claims if memo is not None else None,
         )
-        validate_destination_claims(claims)
+        if memo is not None:
+            memo.claims.validate(claims)
+        else:
+            validate_destination_claims(claims)
     except StageIntegrityError as exc:
         claims = None
         collector.add(severity=DiagnosticSeverity.ERROR, code=diagnostic_codes.PUBLICATION_OUTPUT_COLLISION, message=str(exc))

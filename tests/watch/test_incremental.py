@@ -28,6 +28,7 @@ import yaml
 import frontmatter
 
 from buildish_site_pipeline.cli import _run
+from buildish_site_pipeline.cli.errors import StageIntegrityError
 from buildish_site_pipeline.commands.shared import load_workspace_inputs
 from buildish_site_pipeline.evaluation import (
     EvaluationMode,
@@ -372,6 +373,89 @@ class WatchIncrementalTests(unittest.TestCase):
         self.assertEqual(leftovers, [])
         self.assertEqual(cycle_trees, [])
         self.assertIsNone(watch._trees_to_remove)  # noqa: SLF001
+
+    def test_cycle_trees_left_by_an_earlier_process_do_not_fail_cycles(self) -> None:
+        with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
+            watch_work_root = workspace_root / "site/.site-pipeline-work/watch"
+            for number in (1, 2, 3):
+                leftover = watch_work_root / f"cycle-{number:06d}/stage/content/leftover.md"
+                leftover.parent.mkdir(parents=True)
+                leftover.write_text("left behind\n", encoding="utf-8")
+            watched_file = workspace_root / "components/operator/docs/index.md"
+
+            def _edit(text):
+                def _mutate():
+                    watched_file.write_text(text, encoding="utf-8")
+                    return (watched_file.resolve(),)
+
+                return _mutate
+
+            events = io.StringIO()
+            with unittest.mock.patch(
+                "buildish_site_pipeline.commands.watch._WatchIo.emit_cycle_event",
+                autospec=True,
+                side_effect=lambda io_, report: events.write(f"{report.summary.succeeded}\n"),
+            ):
+                watch_snapshot = _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[
+                        (True, _edit("first edit\n")),
+                        (False, ()),
+                        (True, _edit("second, longer edit\n")),
+                        (False, None),
+                    ],
+                )
+            build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
+            leftovers = sorted(path.name for path in watch_work_root.iterdir())
+
+        self.assertEqual(build_exit_code, 0)
+        self.assertEqual(watch_snapshot, build_snapshot)
+        self.assertNotIn("False", events.getvalue().split())
+        # Trees of other processes are not this process's to remove.
+        self.assertEqual(leftovers, ["cycle-000001", "cycle-000002", "cycle-000003"])
+
+    def test_changes_of_a_cycle_that_failed_to_build_are_built_by_the_next(self) -> None:
+        from buildish_site_pipeline.commands import watch
+
+        original_run_build = watch.run_build
+        failures: list[str] = []
+
+        def _failing_once(request):
+            if failures == ["armed"]:
+                failures[0] = "raised"
+                raise StageIntegrityError("injected build failure")
+            return original_run_build(request)
+
+        with _workspace(with_content_file=True, topology="grouped_large") as workspace_root:
+            spark_file = workspace_root / "components/spark/docs/index.md"
+            operator_file = workspace_root / "components/operator/docs/index.md"
+
+            def _edit(path, text, *, fail=False):
+                def _mutate():
+                    if fail:
+                        failures.append("armed")
+                    path.write_text(text, encoding="utf-8")
+                    return (path.resolve(),)
+
+                return _mutate
+
+            with unittest.mock.patch.object(watch, "run_build", side_effect=_failing_once):
+                watch_snapshot = _run_watch_then_snapshot(
+                    workspace_root=workspace_root,
+                    responses=[
+                        (True, _edit(spark_file, "spark edit in the failed cycle\n", fail=True)),
+                        (False, ()),
+                        (True, _edit(operator_file, "operator edit\n")),
+                        (False, None),
+                    ],
+                )
+            build_exit_code, build_snapshot = _run_clean_build_snapshot(workspace_root)
+            cycle_trees = list((workspace_root / "site/.site-pipeline-work/watch").glob("cycle-*"))
+
+        self.assertEqual(failures, ["raised"])
+        self.assertEqual(build_exit_code, 0)
+        self.assertEqual(watch_snapshot, build_snapshot)
+        self.assertEqual(cycle_trees, [])
 
     def test_edit_cycles_stage_only_changed_pages_and_link_the_others(self) -> None:
         from buildish_site_pipeline.staging import aggregates

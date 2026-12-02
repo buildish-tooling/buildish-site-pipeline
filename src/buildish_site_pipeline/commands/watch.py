@@ -22,6 +22,7 @@ import os
 import stat
 import signal
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -395,6 +396,9 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
             last_report = outcome.report
             current_watch_roots = outcome.watch_roots
 
+            # Changed paths of cycles that did not publish, which the next
+            # cycle builds as well.
+            unpublished_dirty_paths: tuple[Path, ...] = ()
             while True:
                 pending_dirty_paths = event_stream.collect_dirty_paths(
                     wait_for_first=True
@@ -403,14 +407,22 @@ def run_watch(invocation: WatchInvocation, *, stdout: TextIO) -> CommandResult:
                     return _watch_success_result(last_report)
 
                 while True:
+                    dirty_paths = (
+                        _coalesce_dirty_paths((*unpublished_dirty_paths, *pending_dirty_paths))
+                        if unpublished_dirty_paths
+                        else pending_dirty_paths
+                    )
                     follow_up = _run_follow_up_cycle(
                         invocation=invocation,
                         cycle_number=cycle_number,
                         trusted_stage=trusted_stage,
                         last_watch_roots=current_watch_roots,
-                        dirty_paths=pending_dirty_paths,
+                        dirty_paths=dirty_paths,
                         stdout=stdout,
                         watch_io=watch_io,
+                    )
+                    unpublished_dirty_paths = (
+                        () if follow_up.report.summary.wrote_stage else dirty_paths
                     )
                     cycle_number = follow_up.cycle_number
                     trusted_stage = follow_up.trusted_stage
@@ -766,7 +778,12 @@ def _run_watch_cycle(
             watch_roots=watch_roots,
         )
 
-    cycle_root = invocation.layout.work_root / "watch" / f"cycle-{cycle_number:06d}"
+    # A cycle's private tree has a name of its own: cycle numbers restart
+    # with each watch process, and a process that was killed leaves its
+    # cycle tree behind.
+    watch_work_root = invocation.layout.work_root / "watch"
+    watch_work_root.mkdir(parents=True, exist_ok=True)
+    cycle_root = Path(tempfile.mkdtemp(prefix=f"cycle-{cycle_number:06d}-", dir=watch_work_root))
     candidate_stage_root = cycle_root / "stage"
     build_selection = _select_incremental_build(
         trusted_stage=trusted_stage,
@@ -803,6 +820,7 @@ def _run_watch_cycle(
         # Incremental cycles stage only some units; keep the other units' entries.
         build_cache.save(complete=build_selection.included_unit_ids is None)
     except StageIntegrityError as exc:
+        _remove_tree_after_cycle(cycle_root)
         return _failed_cycle_outcome(
             profile=invocation.profile,
             cycle_number=cycle_number,
